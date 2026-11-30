@@ -1,5 +1,5 @@
 // Electron shell: dev loads `next dev`; packaged app runs the Next standalone server locally.
-const { app, BrowserWindow, ipcMain, screen, shell, utilityProcess } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, screen, shell, utilityProcess } = require("electron");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
@@ -252,6 +252,15 @@ function setupWindowControls(win) {
   ipcMain.handle("window:toggle-maximize", own(() => (win.isMaximized() ? win.unmaximize() : win.maximize())));
   ipcMain.handle("window:toggle-fullscreen", own(() => win.setFullScreen(!win.isFullScreen())));
   ipcMain.handle("window:close", own(() => win.close()));
+  // Clipping: pick a long video on this PC (the app links it into its own folder; the file stays where it is)
+  ipcMain.handle("dialog:open-video", own(async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: "Pilih video",
+      properties: ["openFile"],
+      filters: [{ name: "Video", extensions: ["mp4", "webm", "mov", "mkv", "avi"] }],
+    });
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  }));
 
   wc.on("before-input-event", (event, input) => {
     if (input.type === "keyDown" && input.key === "F11") {

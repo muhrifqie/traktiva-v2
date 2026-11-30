@@ -11,6 +11,7 @@ Untuk agen & developer: di mana tiap fitur tinggal dan bagaimana datanya mengali
 | Studio | `video/[id]/` | wizard 3 tab: `wizard.tsx` (Siapkan, Adegan), `editor.tsx` (Hasil), `voice-panel.tsx` |
 | Galeri Video | `galeri-video/` | semua hasil export (`lib/video-gallery.ts`) |
 | Jadwal Upload | `jadwal/` | antrean upload TikTok + rekomendasi jam (`lib/uploads.ts`, `lib/schedule-tips.ts`) |
+| Clipping | `clipping/` | video panjang (file/YouTube) → clip pendek: sumber, kandidat, hasil (`lib/clipping/`) |
 | TikTok Shop (Etalase) | `showcase/` | etalase akun, detail produk (`product-detail.tsx`) |
 | Pengaturan AI | `pengaturan/` | akun Google/ChatGPT, kecepatan, suara, aturan naskah |
 

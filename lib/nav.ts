@@ -1,5 +1,5 @@
 import {
-  CalendarClock, ChartNoAxesColumn, Clapperboard, Columns2, Download, Film, FolderKanban, ImagePlus, Images, LayoutDashboard, LayoutTemplate, Settings, Store, TrendingUp, UserCircle, Users,
+  CalendarClock, ChartNoAxesColumn, Clapperboard, Columns2, Download, Film, FolderKanban, ImagePlus, Images, LayoutDashboard, LayoutTemplate, Scissors, Settings, Store, TrendingUp, UserCircle, Users,
 } from "lucide-react";
 
 // Single source for sidebar, page headers, command menu and placeholder routes. Add a menu here, then build its page.
@@ -12,6 +12,7 @@ export const NAV = [
   { slug: "video", title: "Buat Video Reels", short: "Buat Video", icon: Clapperboard, group: "Buat Konten", color: "#f2994a", desc: "Pilih konsep, masukkan produk, AI bikin videonya." },
   { slug: "proyek", title: "Proyek Video", icon: FolderKanban, group: "Buat Konten", color: "#56ccf2", desc: "Semua proyek video: draf, sedang dibuat, dan yang sudah jadi." },
   { slug: "jadwal", title: "Kalender Upload", icon: CalendarClock, group: "Buat Konten", color: "#5e6ad2", desc: "Semua upload terjadwal per hari, dan atur kapan video diunggah ke tiap akun." },
+  { slug: "clipping", title: "Clipping Video", short: "Clipping", icon: Scissors, group: "Buat Konten", color: "#ef6c4d", desc: "Potong video panjang jadi clip pendek siap upload, lengkap dengan caption dan cover." },
   { slug: "gambar-ai", title: "Buat Gambar AI", icon: ImagePlus, group: "Buat Konten", color: "#e535ab", desc: "Bikin gambar produk dan konten dari prompt.", sidebar: false }, // ponytail: not built; AI images live in Galeri → Hasil AI
   { slug: "galeri", title: "Galeri", icon: Images, group: "Pustaka", color: "#f2c94c", desc: "Foto unggahan, gambar AI, dan video jadi di satu tempat, siap dipakai ulang." },
   { slug: "template", title: "Galeri Template", short: "Template", icon: LayoutTemplate, group: "Pustaka", color: "#8b7cf6", desc: "Konsep video, gaya editor, dan naskah VO terbaru dari Traktiva. Bertambah otomatis tanpa update app." },

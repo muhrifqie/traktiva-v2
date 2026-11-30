@@ -1,6 +1,7 @@
+import type { ClipOptions } from "@/lib/clipping/shared";
 import type { ProjectEdit } from "@/lib/edit";
 import { sql } from "drizzle-orm";
-import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const PLATFORMS = ["tiktok", "instagram", "facebook", "youtube", "shopee"] as const;
 
@@ -291,3 +292,45 @@ export const planDrafts = sqliteTable("plan_drafts", {
   time: text("time").notNull(), // HH:MM (WIB)
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
 });
+
+// Clipping: a long video (a file on this PC or a YouTube link) cut into short clips. The project keeps the source and
+// the options; each clip is one candidate until it is rendered (video + cover inside the project folder).
+export const clipProjects = sqliteTable("clip_projects", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  title: text("title").notNull(),
+  source: text("source").notNull(), // MEDIA_DIR-relative file, or the https URL the engine has to download
+  folder: text("folder").notNull(), // MEDIA_DIR-relative: source copy, transcript, renders
+  duration: real("duration"), // seconds of the source (null until it is known)
+  options: text("options", { mode: "json" }).$type<ClipOptions>().notNull(),
+  status: text("status", { enum: ["draft", "running", "done", "failed"] }).notNull().default("draft"),
+  error: text("error"),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+  updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+});
+
+export type ClipProject = typeof clipProjects.$inferSelect;
+
+export const clips = sqliteTable(
+  "clips",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    projectId: integer("project_id").notNull().references(() => clipProjects.id, { onDelete: "cascade" }),
+    start: real("start").notNull(), // seconds in the source
+    end: real("end").notNull(),
+    title: text("title").notNull().default(""),
+    hook: text("hook").notNull().default(""), // opening line; feeds the "what works" stats like a project's hook
+    coverTitle: text("cover_title").notNull().default(""),
+    caption: text("caption").notNull().default(""),
+    tags: text("tags", { mode: "json" }).$type<string[]>().notNull(),
+    origin: text("origin", { enum: ["manual", "ai"] }).notNull().default("manual"),
+    score: real("score"), // the planner's 0–10
+    selected: integer("selected", { mode: "boolean" }).notNull().default(true), // goes into the next render
+    status: text("status", { enum: ["planned", "done", "failed"] }).notNull().default("planned"),
+    video: text("video"), // MEDIA_DIR-relative render
+    cover: text("cover"),
+    error: text("error"),
+  },
+  (t) => [index("clips_project_idx").on(t.projectId)],
+);
+
+export type Clip = typeof clips.$inferSelect;

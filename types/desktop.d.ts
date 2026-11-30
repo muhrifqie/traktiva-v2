@@ -5,6 +5,8 @@ type DesktopUpdateProgress = { stage: "check" | "download" | "verify" | "install
 interface Window {
   desktop?: {
     isDesktop: true;
+    /** Pick a video on this PC with the OS file picker; null when cancelled. */
+    pickVideoFile(): Promise<string | null>;
     platform: string;
     /** Free this PC's license slot and ask for another key (packaged app). */
     changeLicense(): Promise<{ ok: boolean }>;

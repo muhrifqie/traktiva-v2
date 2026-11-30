@@ -1,5 +1,6 @@
 import "server-only";
 import fs from "node:fs/promises";
+import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 
@@ -57,6 +58,12 @@ export async function mediaDataUrl(rel: string) {
 
 export async function removeMedia(rel: string) {
   await fs.rm(resolveMedia(rel), { recursive: true, force: true });
+}
+
+/** Open the OS file manager on a folder inside MEDIA_DIR (the server always runs on the user's own machine). */
+export function openMediaFolder(rel: string) {
+  const cmd = process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+  spawn(cmd, [resolveMedia(rel)], { detached: true, stdio: "ignore" }).unref();
 }
 
 const EXT: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "video/mp4": ".mp4" };

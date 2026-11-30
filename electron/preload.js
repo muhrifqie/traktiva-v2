@@ -4,6 +4,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("desktop", {
   isDesktop: true,
   platform: process.platform,
+  /** Pick a video on this PC with the OS file picker; resolves to its path, or null when cancelled. */
+  pickVideoFile: () => ipcRenderer.invoke("dialog:open-video"),
   /** Release this PC's license slot and enter another key (packaged app only). */
   changeLicense: () => ipcRenderer.invoke("license:change"),
   /** Renew the license session now (fresh plan, banners, settings). */
