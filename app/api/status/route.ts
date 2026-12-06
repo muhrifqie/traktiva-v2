@@ -1,12 +1,13 @@
 import { and, asc, desc, eq, gte, inArray, max, or } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { accounts, accountStats, googleAccounts, uploadJobs, videoProjects } from "@/lib/db/schema";
+import { accounts, accountStats, clipProjects, googleAccounts, uploadJobs, videoProjects } from "@/lib/db/schema";
 import { activeExports } from "@/lib/editor";
 import { loadFlow2ApiConfig } from "@/lib/flow2api";
 import { presetById, projectName } from "@/lib/presets";
 import { PROFILE_SYNC_EVERY_MIN, profileSyncNow } from "@/lib/profile-autosync";
 import { licenseView, serverInfo } from "@/lib/server-info";
 import { lastAutoSync } from "@/lib/showcase";
+import { STAGE_LABEL } from "@/lib/clipping/shared";
 import { slotStats } from "@/lib/video";
 import pkg from "@/package.json";
 
@@ -15,7 +16,7 @@ export const dynamic = "force-dynamic";
 export type TaskItem = { label: string; state: string; stage: string | null; pct: number | null; startedAt: number | null };
 export type Task = {
   key: string;
-  kind: "project";
+  kind: "project" | "clip"; // clip: a Clipping project running transcript, AI pick or render (no scenes)
   title: string;
   subtitle: string;
   href: string;
@@ -59,7 +60,7 @@ async function engineState() {
 export async function GET() {
   const since = new Date(Date.now() - 30 * 60_000);
   const day = new Date(Date.now() - 24 * 3600_000);
-  const [engine, google, projects, doneProjects, jobs, social, [stats]] = await Promise.all([
+  const [engine, google, projects, doneProjects, jobs, social, [stats], clipping] = await Promise.all([
     engineState(),
     db
       .select({ email: googleAccounts.email, status: googleAccounts.status, credits: googleAccounts.credits, error: googleAccounts.lastError, syncedAt: googleAccounts.lastSyncAt })
@@ -79,6 +80,13 @@ export async function GET() {
       .orderBy(asc(uploadJobs.scheduledAt)),
     db.select({ platform: accounts.platform, username: accounts.username, status: accounts.status }).from(accounts).orderBy(accounts.platform, accounts.username),
     db.select({ at: max(accountStats.capturedAt) }).from(accountStats),
+    // Clipping projects touched in the last half hour: the running ones are tasks, the rest may have just finished
+    db
+      .select({ id: clipProjects.id, title: clipProjects.title, status: clipProjects.status, stage: clipProjects.stage, progress: clipProjects.progress, stageDone: clipProjects.stageDone, updatedAt: clipProjects.updatedAt })
+      .from(clipProjects)
+      .where(gte(clipProjects.updatedAt, since))
+      .orderBy(desc(clipProjects.updatedAt))
+      .limit(10),
   ]);
 
   const tasks: Task[] = [
@@ -102,12 +110,32 @@ export async function GET() {
           .map(({ q: _q, ...s }) => s),
       };
     }),
+    // a Clipping stage has no scenes: one line says what it is doing, and while it runs updated_at is when it began
+    ...clipping
+      .filter((c) => c.status === "running")
+      .map((c) => ({
+        key: `c${c.id}`,
+        kind: "clip" as const,
+        title: c.title,
+        subtitle: "Clipping",
+        href: `/clipping/${c.id}`,
+        progress: c.progress ?? (c.stage ? STAGE_LABEL[c.stage] : null),
+        done: 0,
+        pct: 0,
+        total: 0,
+        startedAt: c.updatedAt.getTime(),
+        items: [],
+      })),
   ];
 
   const finished: Finished[] = [
     ...doneProjects
       .filter((p) => p.status === "done" || p.status === "failed" || (p.status === "draft" && p.scenes.some((s) => s.finishedAt)))
       .map((p) => ({ key: `p${p.id}:${p.updatedAt.getTime()}`, title: projectName(p), href: `/video/${p.id}`, ok: p.status !== "failed", at: p.updatedAt.getTime() })),
+    // a stage that ended by itself or failed; a cancelled one (stage_done cleared) is not news
+    ...clipping
+      .filter((c) => c.status !== "running" && (c.stageDone || c.status === "failed"))
+      .map((c) => ({ key: `c${c.id}:${c.updatedAt.getTime()}`, title: c.title, href: `/clipping/${c.id}`, ok: c.status !== "failed", at: c.updatedAt.getTime() })),
   ].sort((a, b) => b.at - a.at).slice(0, 8);
 
   const row = (j: (typeof jobs)[number]): UploadRow => ({

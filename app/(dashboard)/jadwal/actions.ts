@@ -9,6 +9,7 @@ import { accounts, planDrafts, showcaseProducts, uploadJobs, videoProjects } fro
 import { resolveMedia } from "@/lib/media";
 import { projectName } from "@/lib/presets";
 import { kickUploads, runJobNow } from "@/lib/uploads";
+import { renderedClips } from "@/lib/clipping/projects";
 import { allResults, cleanTitle, resultTitle } from "@/lib/youtube-editor";
 
 /** Pseudo project id of the YouTube Editor renders in the scheduling form (stored as no project). */
@@ -43,6 +44,10 @@ export async function listUploadable(): Promise<Uploadable[]> {
   for (const r of allResults().slice(0, 100)) {
     const judul = cleanTitle(resultTitle(r.rel)) || "Video";
     out.push({ projectId: EDITOR, title: "Hasil YouTube Editor", video: r.rel, label: judul.slice(0, 40), hook: null, caption: "", productId: null, productTitle: "", judul });
+  }
+  // Clipping renders: one group; each clip brings its own title and caption
+  for (const c of await renderedClips()) {
+    out.push({ projectId: EDITOR, title: `Clipping · ${c.projectTitle}`, video: c.video, label: c.title.slice(0, 40), hook: c.hook || null, caption: c.caption, productId: null, productTitle: "", judul: c.title });
   }
   return out;
 }

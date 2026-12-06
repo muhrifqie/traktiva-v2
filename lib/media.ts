@@ -11,6 +11,8 @@ export const MEDIA_DIR = process.env.TRAKTIVA_MEDIA_DIR || path.join(os.homedir(
 const MIME: Record<string, string> = {
   ".mp4": "video/mp4",
   ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -140,4 +142,16 @@ export async function mixVoiceOver(clipRel: string, voiceRel: string, outRel: st
     ),
   );
   return outRel;
+}
+
+/** Re-encode a video to a smaller frame (a 9:16 clip to 720×1280); the audio is copied as it is. */
+export async function scaleVideo(src: string, dest: string, width: number, height: number) {
+  const ffmpeg = (await import("ffmpeg-static")).default;
+  if (!ffmpeg) throw new Error("ffmpeg tidak tersedia di perangkat ini.");
+  const { execFile } = await import("node:child_process");
+  await new Promise<void>((resolve, reject) =>
+    execFile(ffmpeg, ["-y", "-i", src, "-vf", `scale=${width}:${height}`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", dest], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, _o, stderr) =>
+      err ? reject(new Error(String(stderr).trim().split("\n").at(-1)?.slice(-200))) : resolve(),
+    ),
+  );
 }

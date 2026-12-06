@@ -111,6 +111,45 @@ async function buildEdit(p: VideoProject): Promise<ProjectEdit> {
 
 export type CaptionOverlay = { start: number; end: number; x: number; y: number; w: number; h: number; png: string; anim?: CaptionAnim; out?: boolean };
 
+/**
+ * How one drawn still (a caption, a sticker) is laid over a video: `filter` is null when it simply sits at x:y for
+ * its time, otherwise the filter of its animated copy and where that goes. The curves are those of animState() in
+ * lib/edit.ts, which the live preview plays. Used by the Studio export and by Clipping's render.
+ */
+export function captionStill(o: Omit<CaptionOverlay, "png">, anim: CaptionAnim, height: number): { filter: string | null; x: string; y: string } {
+  const x = Math.round(o.x), y = Math.round(o.y);
+  if (anim === "none" && !o.out) return { filter: null, x: String(x), y: String(y) };
+  const d = ANIM_DUR[anim] || 0.01, a = o.start.toFixed(2);
+  const P = (tv: string) => `clip((${tv}-${a})/${d},0,1)`;
+  let chain = "format=rgba";
+  let ox = String(x), oy = String(y);
+  if (anim === "fade" || anim === "naik") chain += `,fade=t=in:st=${a}:d=${d}:alpha=1`;
+  if (anim === "naik") oy = `'${y}+pow(1-${P("t")},3)*${round2(0.05 * height)}'`;
+  if (anim === "pop") {
+    const sc = `(0.6+0.4*(1+2.70158*pow(${P("t")}-1,3)+1.70158*pow(${P("t")}-1,2)))`;
+    chain += `,scale=w='max(2,trunc(iw*${sc}/2)*2)':h=-2:eval=frame,fade=t=in:st=${a}:d=${round2(d / 4)}:alpha=1`;
+    ox = `'${x}+(${Math.round(o.w)}-overlay_w)/2'`;
+    oy = `'${y}+(${Math.round(o.h)}-overlay_h)/2'`;
+  }
+  if (anim === "sapu") chain += `,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,W*${P("T")}),alpha(X,Y),0)'`;
+  if (anim === "zoom") {
+    chain += `,scale=w='max(2,trunc(iw*(1.5-0.5*(1-pow(1-${P("t")},3)))/2)*2)':h=-2:eval=frame,fade=t=in:st=${a}:d=${round2(d / 4)}:alpha=1`;
+    ox = `'${x}+(${Math.round(o.w)}-overlay_w)/2'`;
+    oy = `'${y}+(${Math.round(o.h)}-overlay_h)/2'`;
+  }
+  if (anim === "kiri") {
+    chain += `,fade=t=in:st=${a}:d=${d}:alpha=1`;
+    ox = `'${x}-${round2(0.25 * height)}*pow(1-${P("t")},3)'`;
+  }
+  if (anim === "pantul") {
+    chain += `,fade=t=in:st=${a}:d=${round2(d / 5)}:alpha=1`;
+    oy = `'${y}-${round2(0.08 * height)}*exp(-5*${P("t")})*cos(10.5*${P("t")})*(1-${P("t")})'`;
+  }
+  // exit fade over the last OUT_DUR seconds (blitCaption does the same)
+  if (o.out) chain += `,fade=t=out:st=${Math.max(o.start, o.end - OUT_DUR).toFixed(2)}:d=${OUT_DUR}:alpha=1`;
+  return { filter: chain, x: ox, y: oy };
+}
+
 /** Zoom-punch / Ken Burns (scale + centre crop) and flash / dip-to-black (eq brightness). Same curves as fxAt(). */
 function fxFilter(e: ProjectEdit) {
   const fx = e.fx ?? DEFAULT_FX;
@@ -191,42 +230,9 @@ async function exportOnce(p: VideoProject, src: ProjectEdit, overlays: CaptionOv
     v = "fx";
   }
   overlays.forEach((o, i) => {
-    const x = Math.round(o.x), y = Math.round(o.y);
-    const anim = animOf(o);
-    if (anim === "none" && !o.out) {
-      f.push(`[${v}][${pngIn[i]}:v]overlay=${x}:${y}:enable='between(t,${o.start.toFixed(2)},${o.end.toFixed(2)})'[v${i}]`);
-    } else {
-      // same curves as animState() in lib/edit.ts
-      const d = ANIM_DUR[anim] || 0.01, a = o.start.toFixed(2);
-      const P = (tv: string) => `clip((${tv}-${a})/${d},0,1)`;
-      let chain = "format=rgba";
-      let ox = String(x), oy = String(y);
-      if (anim === "fade" || anim === "naik") chain += `,fade=t=in:st=${a}:d=${d}:alpha=1`;
-      if (anim === "naik") oy = `'${y}+pow(1-${P("t")},3)*${round2(0.05 * e.height)}'`;
-      if (anim === "pop") {
-        const sc = `(0.6+0.4*(1+2.70158*pow(${P("t")}-1,3)+1.70158*pow(${P("t")}-1,2)))`;
-        chain += `,scale=w='max(2,trunc(iw*${sc}/2)*2)':h=-2:eval=frame,fade=t=in:st=${a}:d=${round2(d / 4)}:alpha=1`;
-        ox = `'${x}+(${Math.round(o.w)}-overlay_w)/2'`;
-        oy = `'${y}+(${Math.round(o.h)}-overlay_h)/2'`;
-      }
-      if (anim === "sapu") chain += `,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,W*${P("T")}),alpha(X,Y),0)'`;
-      if (anim === "zoom") {
-        chain += `,scale=w='max(2,trunc(iw*(1.5-0.5*(1-pow(1-${P("t")},3)))/2)*2)':h=-2:eval=frame,fade=t=in:st=${a}:d=${round2(d / 4)}:alpha=1`;
-        ox = `'${x}+(${Math.round(o.w)}-overlay_w)/2'`;
-        oy = `'${y}+(${Math.round(o.h)}-overlay_h)/2'`;
-      }
-      if (anim === "kiri") {
-        chain += `,fade=t=in:st=${a}:d=${d}:alpha=1`;
-        ox = `'${x}-${round2(0.25 * e.height)}*pow(1-${P("t")},3)'`;
-      }
-      if (anim === "pantul") {
-        chain += `,fade=t=in:st=${a}:d=${round2(d / 5)}:alpha=1`;
-        oy = `'${y}-${round2(0.08 * e.height)}*exp(-5*${P("t")})*cos(10.5*${P("t")})*(1-${P("t")})'`;
-      }
-      // exit fade over the last OUT_DUR seconds (blitCaption does the same)
-      if (o.out) chain += `,fade=t=out:st=${Math.max(o.start, o.end - OUT_DUR).toFixed(2)}:d=${OUT_DUR}:alpha=1`;
-      f.push(`[${pngIn[i]}:v]${chain}[c${i}]`, `[${v}][c${i}]overlay=x=${ox}:y=${oy}:eof_action=pass[v${i}]`);
-    }
+    const s = captionStill(o, animOf(o), e.height);
+    if (!s.filter) f.push(`[${v}][${pngIn[i]}:v]overlay=${s.x}:${s.y}:enable='between(t,${o.start.toFixed(2)},${o.end.toFixed(2)})'[v${i}]`);
+    else f.push(`[${pngIn[i]}:v]${s.filter}[c${i}]`, `[${v}][c${i}]overlay=x=${s.x}:y=${s.y}:eof_action=pass[v${i}]`);
     v = `v${i}`;
   });
   const mix: string[] = ["[a0]"];

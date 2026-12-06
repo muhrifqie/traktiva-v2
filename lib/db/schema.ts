@@ -303,7 +303,12 @@ export const clipProjects = sqliteTable("clip_projects", {
   duration: real("duration"), // seconds of the source (null until it is known)
   options: text("options", { mode: "json" }).$type<ClipOptions>().notNull(),
   status: text("status", { enum: ["draft", "running", "done", "failed"] }).notNull().default("draft"),
+  stage: text("stage", { enum: ["transkrip", "pilih", "render"] }), // what is running now (null when idle)
+  progress: text("progress"), // a line about the running stage ("Mengunduh video · 8,1 MiB/s"), read by the status bar
+  stageDone: text("stage_done", { enum: ["transkrip", "pilih", "render"] }), // the last stage that ended by itself (a cancel clears it): with updated_at it tells the status bar a stage just finished
   error: text("error"),
+  engineId: text("engine_id"), // AutoClip's own project id once the source was ingested
+  transcript: text("transcript"), // SRT of the source ("" until it is transcribed)
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
 });

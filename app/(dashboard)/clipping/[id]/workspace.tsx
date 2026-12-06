@@ -1,75 +1,93 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, Film, FolderOpen, Link2, Loader2, MoreHorizontal, Pencil, Play, Plus, Scissors, Sparkles, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, CircleAlert, Film, FolderOpen, Link2, MoreHorizontal, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { confirmDialog } from "@/components/confirm-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { CLIP_PLATFORM_LABEL, CLIP_TEMPLATE_LABEL, canPreview, clock, lengthLabel } from "@/lib/clipping/shared";
+import { canPreview, CLIP_PLATFORM_LABEL, lengthLabel } from "@/lib/clipping/shared";
+import { clipStyleOf } from "@/lib/clipping/text";
 import { mediaUrl } from "@/lib/media-url";
-import { addClip, deleteClip, deleteClipProject, openFolder, setClipSelected } from "../actions";
-import type { ClipView, WorkspaceProject } from "../types";
+import { addClip, deleteClipProject, openFolder, saveClipText, startStage } from "../actions";
+import { Thumb, useNow } from "../parts";
 import { ClipEditor } from "./clip-editor";
+import { ClipList } from "./clip-list";
+import { Pipeline } from "./pipeline";
+import { Results } from "./results";
+import { SourcePlayer, usePlayer, type Span } from "./source-player";
+import { StyleDialog } from "./style-dialog";
+import { drawClipOverlays } from "./text-render";
+import { Transcript } from "./transcript";
+import type { ClipView, WorkspaceProject } from "../types";
 
 const btn = "flex h-9 items-center justify-center gap-1.5 rounded-lg px-3.5 text-[13px] font-medium disabled:opacity-60";
 
-function Step({ n, children }: { n: number; children: React.ReactNode }) {
-  return (
-    <h2 className="flex items-center gap-2 text-sm font-semibold">
-      <span className="grid size-5 place-items-center rounded-full bg-primary/15 text-[11px] font-semibold text-brand-light">{n}</span>
-      {children}
-    </h2>
-  );
-}
+// The whole project on one screen: the page itself does not scroll (from xl up); the transcript, the candidates and
+// the results each scroll inside their own panel. Below xl the panels stack and the page scrolls as usual.
+// The height comes from the window (the dashboard's own safe area less its vertical padding): the column pages sit
+// in grows with their content, so a page can only be "as tall as the window" by saying so itself.
+const screen = "xl:h-[calc(100svh-var(--titlebar-height)-var(--header-height)-var(--statusbar-height)-3rem)] xl:min-h-[40rem]";
 
 export function ClipWorkspace({ project: p, clips }: { project: WorkspaceProject; clips: ClipView[] }) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const video = useRef<HTMLVideoElement | null>(null);
-  const preview = useRef<number | null>(null); // end of the range "Putar cuplikan" is playing
-  const [startAt, setStartAt] = useState<number | null>(null);
-  const [endAt, setEndAt] = useState<number | null>(null);
-  const [now, setNow] = useState(0);
+  const player = usePlayer();
+  const now = useNow(p.status === "running");
+  const [range, setRange] = useState<Span>({ start: 0, end: 0 }); // what "Awal" and "Akhir" marked
   const [editing, setEditing] = useState<ClipView | null>(null);
+  const [tab, setTab] = useState<"clips" | "results">("clips");
+  const [styling, setStyling] = useState(false);
+  const [note, setNote] = useState<string | null>(null); // what the Render button is busy with
+
+  // "Render": the page draws each clip's text first (the same drawing as the live preview) and hands it to the
+  // server; only then the job starts, and from there it runs on its own, page open or not.
+  const renderAll = () =>
+    start(async () => {
+      const style = clipStyleOf(p.options);
+      const todo = clips.filter((c) => c.selected && c.status !== "done");
+      try {
+        if (style.title.on || style.subtitle.on)
+          for (const [i, c] of todo.entries()) {
+            setNote(`Menggambar teks ${i + 1} dari ${todo.length}…`);
+            await saveClipText(p.id, c.id, await drawClipOverlays(c, p.cues, style, p.options.platforms[0]));
+          }
+        await startStage(p.id, "render");
+        window.dispatchEvent(new Event("traktiva:status"));
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Gagal memulai render");
+      } finally {
+        setNote(null);
+      }
+    });
+
+  useEffect(() => {
+    if (p.status !== "running") return;
+    const t = setInterval(() => router.refresh(), 3000); // transcript, AI pick and render report through the project row
+    return () => clearInterval(t);
+  }, [p.status, router]);
 
   const run = (fn: () => Promise<unknown>, ok?: string) =>
     start(async () => {
       try {
         await fn();
         if (ok) toast.success(ok);
-        router.refresh();
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Gagal");
       }
     });
-
-  const onTime = () => {
-    const v = video.current;
-    if (!v) return;
-    setNow(v.currentTime);
-    if (preview.current != null && v.currentTime >= preview.current) {
-      preview.current = null;
-      v.pause();
-    }
-  };
-  const playRange = () => {
-    const v = video.current;
-    if (!v || startAt == null || endAt == null) return;
-    preview.current = endAt;
-    v.currentTime = startAt;
-    void v.play().catch(() => {
-      preview.current = null;
-    });
+  const listenFrom = (t: number) => {
+    player.seek(t);
+    void player.video.current?.play().catch(() => {});
   };
   const add = () => {
-    if (startAt == null || endAt == null) return void toast.error("Tandai dulu awal dan akhir clip di pemutar.");
-    if (endAt - startAt < 1) return void toast.error("Clip minimal 1 detik: akhir harus setelah awal.");
+    if (range.end - range.start < 1) return void toast.error("Clip minimal 1 detik: akhir harus setelah awal.");
+    const { start: s, end: e } = range;
     run(async () => {
-      await addClip({ projectId: p.id, start: startAt, end: endAt });
-      setStartAt(null);
-      setEndAt(null);
+      await addClip({ projectId: p.id, start: s, end: e });
+      setRange({ start: e, end: e }); // the next clip usually starts where this one ends
+      setTab("clips");
     }, "Clip ditambahkan ke kandidat");
   };
   const removeProject = async () => {
@@ -87,21 +105,21 @@ export function ClipWorkspace({ project: p, clips }: { project: WorkspaceProject
 
   const previewable = canPreview(p.source);
   const isLink = /^https?:\/\//.test(p.source);
+  const thumb = p.thumb ? mediaUrl(p.thumb) : null;
   const selected = clips.filter((c) => c.selected).length;
   const done = clips.filter((c): c is ClipView & { video: string } => c.status === "done" && !!c.video);
-  const o = p.options;
-  const ready = startAt != null && endAt != null;
+  const busy = p.status === "running";
 
   return (
-    <div className="space-y-4">
-      <header className="flex flex-wrap items-center gap-3">
+    <div className={`flex min-h-0 flex-col gap-3 overflow-visible xl:min-h-0 xl:gap-3 xl:overflow-hidden ${screen}`}>
+      <header className="flex shrink-0 items-center gap-3">
         <Link href="/clipping" className={`${btn} border bg-card hover:bg-accent`}>
           <ArrowLeft className="size-4" /> Clipping
         </Link>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-xl font-semibold leading-tight tracking-tight">{p.title}</h1>
-          <p className="truncate text-[13px] text-muted-foreground">
-            {isLink ? p.source : p.source.split("/").pop()} · {p.duration ? lengthLabel(p.duration) : "durasi belum diketahui"} · dibuat {p.created}
+          <h1 className="truncate text-base leading-tight font-semibold tracking-tight">{p.title}</h1>
+          <p className="truncate text-xs text-muted-foreground">
+            {isLink ? p.source.replace(/^https?:\/\/(www\.)?/, "").split("/")[0] : p.source.split("/").pop()} · {p.duration ? lengthLabel(p.duration) : "durasi belum diketahui"} · dibuat {p.created}
           </p>
         </div>
         <DropdownMenu>
@@ -112,193 +130,88 @@ export function ClipWorkspace({ project: p, clips }: { project: WorkspaceProject
             <DropdownMenuItem onClick={() => run(() => openFolder(p.id))}>
               <FolderOpen className="size-4" /> Buka folder
             </DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" disabled={p.status === "running"} onClick={() => void removeProject()}>
+            <DropdownMenuItem variant="destructive" disabled={busy} onClick={() => void removeProject()}>
               <Trash2 className="size-4" /> Hapus proyek
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        <section className="space-y-3 rounded-xl border bg-card p-4">
-          <Step n={1}>Sumber</Step>
+      {p.status === "failed" && p.error ? (
+        <p role="alert" className="flex shrink-0 items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/8 px-3.5 py-2.5 text-[13px]">
+          <CircleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+          <span className="min-w-0">
+            <span className="font-medium">Tahap terakhir gagal. </span>
+            {p.error}
+          </span>
+        </p>
+      ) : null}
+
+      <Pipeline p={p} clips={clips} cues={p.cues.length} now={now} pending={pending} note={note} onStyle={() => setStyling(true)} onRender={() => void renderAll()} />
+
+      <div className="grid min-h-0 gap-3 xl:min-h-0 xl:flex-1 xl:grid-cols-2 xl:grid-rows-1">
+        {/* from xl up the column is shared by a fixed ratio: the player (with its tools) 3 parts, the transcript 2 */}
+        <section className="grid min-h-0 gap-2 rounded-xl border bg-card p-3 xl:grid-rows-[minmax(0,3fr)_minmax(6rem,2fr)]">
           {previewable ? (
-            <video ref={video} src={`${mediaUrl(p.source)}#t=0.1`} controls onTimeUpdate={onTime} className="aspect-video w-full rounded-lg bg-black" />
+            <SourcePlayer
+              player={player}
+              src={mediaUrl(p.source)}
+              poster={thumb && !isLink ? thumb : undefined}
+              duration={p.duration}
+              clips={clips}
+              span={range}
+              busy={pending}
+              onMark={setRange}
+              onAdd={add}
+            />
           ) : (
-            <div className="grid aspect-video place-items-center rounded-lg border border-dashed bg-muted/40 p-6 text-center text-xs text-muted-foreground">
-              <span className="space-y-1">
-                {isLink ? (
-                  <>
-                    <Link2 className="mx-auto block size-6" />
-                    <span className="block">Video diunduh oleh mesin clipping saat transkrip dibuat.</span>
-                  </>
-                ) : (
-                  <>
-                    <Film className="mx-auto block size-6" />
-                    <span className="block">Format ini tidak bisa diputar di sini. Pratinjau tersedia setelah mesin clipping mengonversinya.</span>
-                  </>
-                )}
+            // not downloaded yet, or a format the player cannot play: the thumbnail stands in for the video
+            <div className="relative grid aspect-video w-full shrink-0 place-items-center overflow-hidden rounded-xl border border-dashed bg-muted/40 p-6 text-center text-xs text-muted-foreground">
+              {thumb ? <Thumb src={thumb} alt="" className="absolute inset-0 size-full object-cover" /> : null}
+              {thumb ? <span className="absolute inset-0 bg-black/60" /> : null}
+              <span className="relative space-y-1">
+                {thumb ? null : isLink ? <Link2 className="mx-auto block size-6" /> : <Film className="mx-auto block size-6" />}
+                <span className={`block ${thumb ? "text-white" : ""}`}>
+                  {busy && p.stage === "transkrip" && p.progress
+                    ? `${p.progress}…`
+                    : isLink
+                      ? "Video diunduh otomatis saat transkrip dibuat, lalu bisa diputar di sini."
+                      : "Format ini tidak bisa diputar di sini. Videonya tetap bisa ditranskrip dan dipotong lewat transkrip."}
+                </span>
               </span>
             </div>
           )}
-          {previewable ? (
-            <>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => setStartAt(now)} className={`${btn} border bg-background hover:bg-accent`}>
-                  Awal di sini <span className="font-mono text-xs tabular-nums text-muted-foreground">{clock(now)}</span>
-                </button>
-                <button type="button" onClick={() => setEndAt(now)} className={`${btn} border bg-background hover:bg-accent`}>
-                  Akhir di sini <span className="font-mono text-xs tabular-nums text-muted-foreground">{clock(now)}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!ready}
-                  onClick={playRange}
-                  title="Putar cuplikan terpilih"
-                  aria-label="Putar cuplikan terpilih"
-                  className="grid size-9 place-items-center rounded-lg border bg-background hover:bg-accent disabled:opacity-60"
-                >
-                  <Play className="size-4" />
-                </button>
-                <button type="button" disabled={pending || !ready} onClick={add} className={`${btn} ml-auto bg-primary text-primary-foreground hover:bg-primary/90`}>
-                  {pending ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />} Tambah clip
-                </button>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {ready ? `Clip terpilih: ${clock(startAt)}–${clock(endAt)} (${Math.round(endAt - startAt)} detik)` : "Putar videonya, lalu tandai awal dan akhir clip dengan tombol di atas."}
-              </p>
-            </>
-          ) : null}
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-            <dt className="text-muted-foreground">Platform</dt>
-            <dd>{o.platforms.map((x) => CLIP_PLATFORM_LABEL[x]).join(", ")}</dd>
-            <dt className="text-muted-foreground">Gaya caption</dt>
-            <dd>{CLIP_TEMPLATE_LABEL[o.template]}</dd>
-            <dt className="text-muted-foreground">Panjang clip</dt>
-            <dd>
-              {o.minSec}–{o.maxSec} detik · maksimal {o.maxClips} clip
-            </dd>
-            <dt className="text-muted-foreground">Bahasa</dt>
-            <dd>{o.language === "id" ? "Indonesia" : "Otomatis"}</dd>
-          </dl>
+          <Transcript cues={p.cues} now={player.now} onPick={listenFrom} />
         </section>
 
-        <section className="space-y-3 rounded-xl border bg-card p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Step n={2}>
-              Kandidat <span className="font-normal text-muted-foreground">({clips.length})</span>
-            </Step>
-            <span className="text-xs text-muted-foreground">{selected} dipilih untuk render</span>
+        <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border bg-card">
+          <div role="tablist" aria-label="Clip proyek" className="flex h-11 shrink-0 items-center gap-1 border-b px-2">
+            {(
+              [
+                ["clips", "Kandidat clip", clips.length],
+                ["results", "Hasil render", done.length],
+              ] as const
+            ).map(([id, label, n]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                onClick={() => setTab(id)}
+                className={`flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${tab === id ? "bg-primary/10 text-brand-light" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}
+              >
+                {label} <span className="tabular-nums opacity-70">({n})</span>
+              </button>
+            ))}
+            <span className="ml-auto hidden pr-2 text-[11px] text-muted-foreground sm:block">{selected} dipilih untuk render</span>
           </div>
-          {clips.length === 0 ? (
-            <div className="grid place-items-center gap-2 rounded-xl border border-dashed p-8 text-center">
-              <Scissors className="size-6 text-muted-foreground" />
-              <p className="text-sm font-medium">Belum ada clip</p>
-              <p className="max-w-sm text-xs text-muted-foreground">
-                {previewable
-                  ? "Putar videonya, tandai awal dan akhir bagian terbaik, lalu Tambah clip."
-                  : isLink
-                    ? "Kandidat dibuat oleh AI setelah mesin clipping mengunduh dan mentranskrip videonya."
-                    : "Kandidat dibuat oleh AI setelah mesin clipping mentranskrip videonya."}{" "}
-                Pemilihan otomatis oleh AI menyusul.
-              </p>
-            </div>
-          ) : (
-            <ul className="space-y-2">
-              {clips.map((c) => (
-                <li key={c.id} className={`flex items-center gap-2.5 rounded-lg border bg-background/40 p-2.5 ${c.selected ? "" : "opacity-60"}`}>
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={c.selected}
-                    aria-label={`${c.selected ? "Jangan render" : "Render"} ${c.title}`}
-                    onClick={() => run(() => setClipSelected(c.id, !c.selected))}
-                    className={`grid size-7 shrink-0 place-items-center rounded-md ${c.selected ? "bg-primary text-primary-foreground" : "border text-muted-foreground hover:bg-accent"}`}
-                  >
-                    {c.selected ? <Check className="size-4" /> : <Square className="size-3.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!previewable}
-                    onClick={() => {
-                      const v = video.current;
-                      if (v) v.currentTime = c.start;
-                    }}
-                    title={previewable ? "Lompat ke awal clip" : "Pratinjau tidak tersedia untuk format ini"}
-                    className="shrink-0 rounded px-1.5 py-0.5 font-mono text-xs tabular-nums hover:bg-accent disabled:opacity-50"
-                  >
-                    {clock(c.start)}–{clock(c.end)}
-                  </button>
-                  <span className="w-12 shrink-0 text-[11px] text-muted-foreground">{Math.round(c.end - c.start)} dtk</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-medium">{c.title}</span>
-                    {c.hook ? <span className="block truncate text-xs text-muted-foreground">{c.hook}</span> : null}
-                  </span>
-                  <span
-                    className={`hidden shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium sm:inline-flex ${
-                      c.origin === "ai" ? "bg-primary/10 text-brand-light" : "bg-muted text-muted-foreground"
-                    }`}
-                  >
-                    {c.origin === "ai" ? (
-                      <>
-                        <Sparkles className="size-3" /> AI
-                      </>
-                    ) : (
-                      "Manual"
-                    )}
-                  </span>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger aria-label="Menu clip" className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
-                      <MoreHorizontal className="size-4" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-40">
-                      <DropdownMenuItem onClick={() => setEditing(c)}>
-                        <Pencil className="size-4" /> Ubah
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        variant="destructive"
-                        onClick={async () => {
-                          if (await confirmDialog({ title: `Hapus "${c.title}"?`, danger: true })) run(() => deleteClip(c.id), "Clip dihapus");
-                        }}
-                      >
-                        <Trash2 className="size-4" /> Hapus
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </li>
-              ))}
-            </ul>
-          )}
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {tab === "clips" ? <ClipList clips={clips} onSeek={listenFrom} onEdit={setEditing} hasTranscript={!!p.engineId} /> : <Results clips={done} platform={CLIP_PLATFORM_LABEL[p.options.platforms[0]] ?? p.options.platforms[0]} hasCandidates={clips.length > 0} />}
+          </div>
         </section>
       </div>
 
-      <section className="space-y-3 rounded-xl border bg-card p-4">
-        <Step n={3}>
-          Hasil <span className="font-normal text-muted-foreground">({done.length})</span>
-        </Step>
-        {done.length === 0 ? (
-          <div className="grid place-items-center gap-2 rounded-xl border border-dashed p-8 text-center">
-            <Scissors className="size-6 text-muted-foreground" />
-            <p className="text-sm font-medium">Belum ada clip yang dirender</p>
-            <p className="max-w-md text-xs text-muted-foreground">
-              {clips.length
-                ? `${selected} clip terpilih akan dipotong jadi video 9:16 dengan caption dan cover oleh mesin clipping.`
-                : "Pilih kandidat clip dulu; clip terpilih dipotong jadi video 9:16 dengan caption dan cover oleh mesin clipping."}{" "}
-              Render otomatis belum aktif di versi ini.
-            </p>
-          </div>
-        ) : (
-          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {done.map((c) => (
-              <li key={c.id} className="space-y-1.5 rounded-xl border bg-background/40 p-2.5">
-                <video src={mediaUrl(c.video)} controls className="aspect-[9/16] w-full rounded-lg bg-black" />
-                <p className="truncate text-xs font-medium">{c.title}</p>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
+      {styling ? <StyleDialog p={p} clips={clips} done={done.length} onClose={() => setStyling(false)} /> : null}
       {editing ? <ClipEditor key={editing.id} clip={editing} onClose={() => setEditing(null)} /> : null}
     </div>
   );

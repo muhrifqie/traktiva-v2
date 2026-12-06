@@ -1,8 +1,6 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
-import { clipEngine } from "@/lib/clipping/engine";
-import { EngineNote } from "../engine-note";
 import { NewClipForm } from "./new-clip-form";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +13,6 @@ export default async function NewClipPage() {
           <ArrowLeft className="size-4" /> Kembali
         </Link>
       </PageHeader>
-      <EngineNote engine={await clipEngine()} />
       <NewClipForm />
     </>
   );

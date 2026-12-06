@@ -59,7 +59,7 @@ export function VideoGrid({ videos }: { videos: GalleryVideo[] }) {
       <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-10 text-center">
         <Film className="size-7 text-muted-foreground" />
         <p className="text-sm font-medium">Belum ada video jadi</p>
-        <p className="max-w-sm text-xs text-muted-foreground">Setiap kali kamu Export di editor (termasuk varian hook A/B) atau merender di YouTube Editor, videonya otomatis tampil di sini.</p>
+        <p className="max-w-sm text-xs text-muted-foreground">Setiap kali kamu Export di editor (termasuk varian hook A/B), merender di YouTube Editor, atau merender clip di Clipping Video, videonya otomatis tampil di sini.</p>
       </div>
     );
 
@@ -112,7 +112,7 @@ export function VideoGrid({ videos }: { videos: GalleryVideo[] }) {
                 <p className="line-clamp-1 text-[13px] font-medium" title={v.title}>{v.title}</p>
                 {v.hook && <p className="line-clamp-2 text-[11px] text-muted-foreground">“{v.hook}”</p>}
                 <p className="text-[10px] text-muted-foreground">
-                  {v.status === "terjadwal" && v.scheduledAt ? `Tayang ${when.format(v.scheduledAt)}` : v.status === "terposting" && v.postedAt ? `Diposting ${when.format(v.postedAt)}` : `${v.source === "youtube" ? "Dirender" : "Diekspor"} ${when.format(v.at)}`} · {v.sizeMb} MB
+                  {v.status === "terjadwal" && v.scheduledAt ? `Tayang ${when.format(v.scheduledAt)}` : v.status === "terposting" && v.postedAt ? `Diposting ${when.format(v.postedAt)}` : `${v.source === "proyek" ? "Diekspor" : "Dirender"} ${when.format(v.at)}`} · {v.sizeMb} MB
                 </p>
                 <div className="flex items-center gap-1 pt-0.5">
                   {v.projectId && v.status !== "terposting" && (
@@ -121,13 +121,13 @@ export function VideoGrid({ videos }: { videos: GalleryVideo[] }) {
                     </Link>
                   )}
                   <a href={`${mediaUrl(v.rel)}?download`} title="Unduh" className="grid size-7 place-items-center rounded-md border hover:bg-accent"><Download className="size-3.5" /></a>
-                  {v.source === "youtube" && v.status !== "terposting" && (
+                  {v.source !== "proyek" && v.status !== "terposting" && (
                     <Link href={`/jadwal?video=${encodeURIComponent(v.rel)}`} className="flex h-7 flex-1 items-center justify-center gap-1 rounded-md bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:bg-primary/90">
                       <CalendarClock className="size-3.5" /> {v.status === "terjadwal" ? "Jadwalkan lagi" : "Jadwalkan"}
                     </Link>
                   )}
-                  {v.projectId && <Link href={`/video/${v.projectId}`} title="Buka proyek" className="grid size-7 place-items-center rounded-md border hover:bg-accent"><FolderKanban className="size-3.5" /></Link>}
-                  <button type="button" title="Hapus dari galeri" disabled={pending} onClick={() => void remove(v)} className="grid size-7 place-items-center rounded-md border text-muted-foreground hover:bg-accent hover:text-destructive"><Trash2 className="size-3.5" /></button>
+                  {(v.projectId || v.projectHref) && <Link href={v.projectHref ?? `/video/${v.projectId}`} title="Buka proyek" className="grid size-7 place-items-center rounded-md border hover:bg-accent"><FolderKanban className="size-3.5" /></Link>}
+                  {v.source !== "clipping" && <button type="button" title="Hapus dari galeri" disabled={pending} onClick={() => void remove(v)} className="grid size-7 place-items-center rounded-md border text-muted-foreground hover:bg-accent hover:text-destructive"><Trash2 className="size-3.5" /></button>}
                 </div>
               </div>
             </article>

@@ -4,6 +4,7 @@ import path from "node:path";
 import { desc, isNotNull } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { uploadJobs, videoProjects, type VideoProject } from "@/lib/db/schema";
+import { renderedClips } from "@/lib/clipping/projects";
 import { MEDIA_DIR, resolveMedia } from "@/lib/media";
 import { projectName } from "@/lib/presets";
 import { allResults, cleanTitle, resultTitle } from "@/lib/youtube-editor";
@@ -27,7 +28,8 @@ export type GalleryVideo = {
   scheduledAt: number | null;
   postedAt: number | null;
   views: number | null;
-  source: "proyek" | "youtube"; // a project export, or a YouTube Editor render (read from YouTube Editor/ in place)
+  source: "proyek" | "youtube" | "clipping"; // a project export, a YouTube Editor render (read in place), or a rendered clip (lib/clipping)
+  projectHref?: string; // where "Buka proyek" goes, when it is not a Studio project
 };
 type Meta = Pick<GalleryVideo, "projectId" | "title" | "label" | "hook" | "caption" | "productId"> & { at: number; source: string };
 
@@ -135,6 +137,31 @@ export async function listVideoGallery(): Promise<GalleryVideo[]> {
       postedAt: posted?.postedAt?.getTime() ?? null,
       views: null,
       source: "youtube",
+    });
+  }
+  // Clipping renders: one entry per rendered clip, read in place from the clip project's folder
+  for (const c of await renderedClips()) {
+    const st = await fs.stat(resolveMedia(c.video)).catch(() => null);
+    if (!st) continue;
+    const mine = jobs.filter((j) => j.video === c.video && j.status !== "cancelled");
+    const posted = mine.find((j) => j.status === "done");
+    const queued = mine.find((j) => j.status === "queued" || j.status === "uploading");
+    out.push({
+      rel: c.video,
+      projectId: null,
+      projectHref: `/clipping/${c.projectId}`,
+      title: c.title,
+      label: "Clipping",
+      hook: c.hook || null,
+      caption: queued?.caption ?? posted?.caption ?? c.caption,
+      productId: null,
+      sizeMb: Math.round((st.size / 1048576) * 10) / 10,
+      at: st.mtimeMs,
+      status: posted ? "terposting" : queued ? "terjadwal" : mine[0]?.status === "failed" ? "gagal" : "baru",
+      scheduledAt: queued?.scheduledAt.getTime() ?? null,
+      postedAt: posted?.postedAt?.getTime() ?? null,
+      views: posted?.postId ? views.get(posted.postId) ?? null : null,
+      source: "clipping",
     });
   }
   return out.sort((a, b) => b.at - a.at);

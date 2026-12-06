@@ -4,13 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  ArrowUpCircle, Check, ChevronUp, CircleAlert, Clock, Coins, Cpu, Download, Film, KeyRound, Loader2, RefreshCw, Upload, Users, Volume2, VolumeX, X,
+  ArrowUpCircle, Check, ChevronUp, CircleAlert, Clock, Coins, Cpu, Download, Film, KeyRound, Loader2, RefreshCw, Scissors, Upload, Users, Volume2, VolumeX, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { AppStatus, Task, UploadRow } from "@/app/api/status/route";
 import { GoogleIcon } from "@/components/brand-icons";
 import { chime, setSoundOn, soundOn } from "@/lib/chime";
 import { confirmDialog } from "@/components/confirm-dialog";
+import { cancelStage } from "@/app/(dashboard)/clipping/actions";
 import { cancelProject } from "@/app/(dashboard)/video/project-actions";
 
 // VS Code-style status bar: one item per background area (engine, Google, accounts, video work, uploads, sync, app).
@@ -97,6 +98,12 @@ export function StatusBar() {
     }
   }, [router]);
 
+  // a page that just started or stopped something asks for a fresh read instead of waiting for the slow poll
+  useEffect(() => {
+    window.addEventListener("traktiva:status", load);
+    return () => window.removeEventListener("traktiva:status", load);
+  }, [load]);
+
   const busy = (s?.tasks.length ?? 0) > 0;
   const live = busy || !!s?.exports.length || !!s?.uploads.running || !!s?.sync.now;
 
@@ -138,6 +145,8 @@ export function StatusBar() {
   const queued = items.filter((i) => i.state === "queued").length;
   const done = tasks.reduce((n, x) => n + x.done, 0);
   const total = tasks.reduce((n, x) => n + x.total, 0);
+  const clips = tasks.filter((x) => x.kind === "clip").length;
+  const making = busy && (working > 0 || clips === 0); // a Clipping job has no scenes: then only its own count is shown
   const oldest = Math.min(...tasks.map((x) => x.startedAt ?? Infinity), ...exports.map((x) => x.startedAt));
 
   const g = s?.google;
@@ -157,9 +166,22 @@ export function StatusBar() {
         <Panel open={open} onClose={close}>
           {open.key === "tasks" && (
             <TaskPanel tasks={tasks} exports={exports} now={t} onClose={close} onCancel={async (task) => {
+              const id = Number(task.key.slice(1));
+              if (task.kind === "clip") {
+                if (!(await confirmDialog({ title: `Batalkan "${task.title}"?`, description: "Transkrip dan clip yang sudah ada tetap disimpan.", confirmLabel: "Batalkan proses", danger: true }))) return;
+                try {
+                  await cancelStage(id);
+                  toast.success("Proses dibatalkan");
+                  setKick((k) => k + 1);
+                  router.refresh();
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : "Gagal membatalkan");
+                }
+                return;
+              }
               if (!(await confirmDialog({ title: `Batalkan "${task.title}"?`, description: "Yang sudah jadi tetap disimpan. Yang sedang dibuat di Flow dihentikan (kreditnya mungkin tetap terpakai).", confirmLabel: "Batalkan proses", danger: true }))) return;
               try {
-                await cancelProject(Number(task.key.slice(1)));
+                await cancelProject(id);
                 toast.success("Proses dibatalkan");
                 setKick((k) => k + 1);
                 router.refresh();
@@ -207,9 +229,10 @@ export function StatusBar() {
               <Loader2 className="size-3 shrink-0 animate-spin text-status-progress" />
               <span className="truncate text-foreground">
                 {[
-                  busy && `${working} sedang dibuat`,
+                  making && `${working} sedang dibuat`,
                   queued && `${queued} antre`,
                   total && `${done}/${total} selesai`,
+                  clips && `${clips} clipping`,
                   exports.length && `${exports.length} export`,
                 ].filter(Boolean).join(" · ")}
               </span>
@@ -520,7 +543,7 @@ function TaskPanel({ tasks, exports, now, onClose, onCancel }: { tasks: Task[]; 
             {tasks.map((task) => (
               <li key={task.key} className="space-y-2 px-3 py-2.5">
                 <div className="flex items-center gap-2">
-                  <Film className="size-3.5 shrink-0 text-status-progress" />
+                  {task.kind === "clip" ? <Scissors className="size-3.5 shrink-0 text-status-progress" /> : <Film className="size-3.5 shrink-0 text-status-progress" />}
                   <Link href={task.href} onClick={onClose} className="flex min-w-0 flex-1 items-baseline gap-2 hover:underline">
                     <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{task.title}</span>
                     {task.total > 0 && <span className="font-mono text-[11px] tabular-nums text-status-progress">{task.pct}%</span>}

@@ -148,3 +148,28 @@ export async function askApi(cfg: ApiConfig, prompt: string, timeoutMs = 150_000
   }
   return text;
 }
+
+// ---------------------------------------------------------------- model list
+
+const NOT_CHAT = /embed|rerank|whisper|tts|moderation|realtime|audio|image|transcri/i;
+const gm = globalThis as unknown as { __apiModels?: Map<string, { at: number; models: string[] | null }> };
+
+/**
+ * The models an OpenAI-compatible provider offers right now (its GET /models), newest first; null when it does not
+ * answer. Remembered for 10 minutes when it answered, half a minute when it did not.
+ */
+export async function listApiModels(cfg: Pick<ApiConfig, "baseUrl" | "apiKey" | "apiKeyEnv">, fresh = false): Promise<string[] | null> {
+  gm.__apiModels ??= new Map();
+  const cache = gm.__apiModels.get(cfg.baseUrl);
+  if (!fresh && cache && Date.now() - cache.at < (cache.models ? 10 * 60_000 : 30_000)) return cache.models;
+  const key = cfg.apiKey || (cfg.apiKeyEnv ? process.env[cfg.apiKeyEnv] : "") || "";
+  const models: string[] | null = await fetch(`${cfg.baseUrl.replace(/\/+$/, "")}/models`, {
+    headers: key ? { authorization: `Bearer ${key}` } : {},
+    signal: AbortSignal.timeout(12_000),
+  })
+    .then((r) => (r.ok ? (r.json() as Promise<{ data?: { id: unknown }[] }>) : null))
+    .then((j) => (j?.data ?? []).map((m) => String(m.id ?? "")).filter((id) => id && !NOT_CHAT.test(id)).sort((a, b) => b.localeCompare(a, "en", { numeric: true })).slice(0, 200))
+    .catch(() => null);
+  gm.__apiModels.set(cfg.baseUrl, { at: Date.now(), models });
+  return models;
+}
