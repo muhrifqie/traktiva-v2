@@ -142,33 +142,101 @@ export function pendingDownload(): PendingDownload | null {
 }
 export const discardPendingDownload = clearPending;
 
-// One download at a time, kept on globalThis so dev hot-reloads and page polls see the same job.
+// Downloads run two at a time, one yt-dlp process each, kept on globalThis so dev hot-reloads and page polls see the
+// same job. (Measured on this network: two at a time were about a third faster than one after another, four no
+// faster: the line is full before two.) One process per video is also what lets the job see why a video failed and
+// stop itself when YouTube starts refusing.
 // ponytail: single global job; a queue per channel if users need several channels at once.
+const WIDTH = 2;
+/** YouTube asking the caller to prove it is not a bot, or refusing because there were too many requests. */
+const BLOCKED = /not a bot|too many requests|HTTP Error 429|rate.?limit|HTTP Error 403/i;
+/** Refusals in a row that mean the session is being refused, not the videos. */
+const REFUSED_AFTER = 4;
+
+export type FailureReason = { message: string; count: number; example: string };
 export type DownloadJob = {
   handle: string;
   format: DownloadOptions["format"];
   total: number;
   done: string[];
   failed: number;
-  current: string | null;
-  percent: number | null; // of the current item
+  failedIds: string[];
+  reasons: FailureReason[]; // why the failed ones failed, most frequent first
+  active: { id: string; percent: number }[]; // being downloaded now
   running: boolean;
   cancelled: boolean;
+  /** The job stopped itself: YouTube is refusing requests from this network. The rest is kept to continue later. */
+  blocked: boolean;
   error: string | null;
   folder: string;
 };
-const g = globalThis as { __ytJob?: DownloadJob; __ytProc?: ReturnType<typeof spawn> };
+const g = globalThis as { __ytJob?: DownloadJob; __ytProcs?: Set<ReturnType<typeof spawn>> };
 export const downloadJob = () => g.__ytJob ?? null;
 
+/** The first ERROR line yt-dlp wrote, without its prefix and without its advice about cookies. */
+export function reasonOf(errors: string[]) {
+  const line = errors.find((l) => l.startsWith("ERROR"));
+  if (!line) return null;
+  return line
+    .replace(/^ERROR:\s*/, "")
+    .replace(/^(\[[\w-]+\] )?[\w-]{11}:\s*/, "")
+    .replace(/\s*[([]?\s*(?:[Uu]se |caused by|[Ss]ee )[\s\S]*$/, "")
+    .trim()
+    .slice(0, 160);
+}
+/** Is this refusal YouTube asking the caller to prove it is not a bot, or saying there were too many requests? */
+export const isRefusal = (reason: string) => BLOCKED.test(reason);
+
+type Outcome = "done" | "failed" | "blocked" | "cancelled";
+type FetchOne = (bin: string, args: string[], id: string, job: DownloadJob) => Promise<{ outcome: Outcome; reason: string | null }>;
+
+/** One Short through its own yt-dlp process; the job follows it on screen while it runs. */
+function downloadOne(bin: string, args: string[], id: string, job: DownloadJob): Promise<{ outcome: Outcome; reason: string | null }> {
+  return new Promise((resolve) => {
+    const p = spawn(bin, [...args, `https://www.youtube.com/shorts/${id}`], { windowsHide: true });
+    (g.__ytProcs ??= new Set()).add(p);
+    const item = { id, percent: 0 };
+    let buf = "";
+    let errors: string[] = [];
+    let finished = false;
+    p.stdout.on("data", (chunk: Buffer) => {
+      buf += chunk.toString();
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? "";
+      for (const l of lines) {
+        const [tag, tagId, pct] = l.trim().split(/\s+/);
+        if (tag === "START" && !job.active.includes(item)) job.active.push(item);
+        else if (tag === "PROG" && tagId === id) item.percent = Number.parseFloat(pct) || 0;
+        else if (tag === "DONE") finished = true;
+      }
+    });
+    p.stderr.on("data", (chunk: Buffer) => {
+      errors = [...errors, ...chunk.toString().split(/\r?\n/).filter((l) => l.startsWith("ERROR"))];
+    });
+    p.on("error", (e) => (errors = [...errors, `ERROR: ${e.message}`]));
+    p.on("close", () => {
+      g.__ytProcs?.delete(p);
+      job.active = job.active.filter((a) => a !== item);
+      if (finished) return resolve({ outcome: "done", reason: null });
+      if (job.cancelled) return resolve({ outcome: "cancelled", reason: null });
+      const reason = reasonOf(errors);
+      resolve({ outcome: reason && BLOCKED.test(reason) ? "blocked" : "failed", reason });
+    });
+  });
+}
+
 /** Download the given Shorts (already downloaded ones are skipped) in the background; poll downloadJob(). */
-export async function startDownload(c: { handle: string; ids: string[]; options: DownloadOptions }) {
+export async function startDownload(c: { handle: string; ids: string[]; options: DownloadOptions }, fetchOne: FetchOne = downloadOne) {
   if (g.__ytJob?.running) throw new Error("Masih ada unduhan yang berjalan, tunggu selesai atau batalkan dulu.");
   const o = c.options;
   const dir = folderOf(c.handle);
   fs.mkdirSync(dir, { recursive: true });
   const have = new Set(downloadedIds(dir, o.format));
   const ids = c.ids.filter((id) => !have.has(id));
-  const job: DownloadJob = { handle: c.handle, format: o.format, total: ids.length, done: [], failed: 0, current: null, percent: null, running: ids.length > 0, cancelled: false, error: null, folder: toRel(dir) };
+  const job: DownloadJob = {
+    handle: c.handle, format: o.format, total: ids.length, done: [], failed: 0, failedIds: [], reasons: [], active: [],
+    running: ids.length > 0, cancelled: false, blocked: false, error: null, folder: toRel(dir),
+  };
   g.__ytJob = job;
   if (!ids.length) return job;
 
@@ -186,56 +254,65 @@ export async function startDownload(c: { handle: string; ids: string[]; options:
     "--progress", "--progress-template", "download:PROG %(info.id)s %(progress._percent_str)s",
     "--print", "before_dl:START %(id)s",
     "--print", "after_move:DONE %(id)s",
-    ...ids.map((id) => `https://www.youtube.com/shorts/${id}`),
   ];
+  const keep = (left: string[]) => fs.writeFileSync(PENDING(), JSON.stringify({ handle: c.handle, ids: left, options: o } satisfies PendingDownload));
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(PENDING(), JSON.stringify({ handle: c.handle, ids, options: o } satisfies PendingDownload));
-  const p = spawn(await ytdlp(), args, { windowsHide: true });
-  g.__ytProc = p;
-  let buf = "";
-  p.stdout.on("data", (chunk: Buffer) => {
-    buf += chunk.toString();
-    const lines = buf.split(/\r?\n/);
-    buf = lines.pop() ?? "";
-    for (const l of lines) {
-      const [tag, id, pct] = l.trim().split(/\s+/);
-      if (tag === "START") {
-        job.current = id;
-        job.percent = 0;
-      } else if (tag === "PROG" && id === job.current) job.percent = Number.parseFloat(pct) || job.percent;
-      else if (tag === "DONE") {
+  keep(ids);
+
+  const bin = await ytdlp();
+  let next = 0;
+  let refused = 0; // refusals in a row
+  let stop = false;
+  const worker = async () => {
+    while (!stop && !job.cancelled) {
+      const id = ids[next++];
+      if (!id) return;
+      const { outcome, reason } = await fetchOne(bin, args, id, job);
+      if (outcome === "done") {
         job.done.push(id);
-        job.current = null;
-        job.percent = null;
+        refused = 0;
+      } else if (outcome === "failed" || outcome === "blocked") {
+        job.failed++;
+        job.failedIds.push(id);
+        const known = job.reasons.find((r) => r.message === reason);
+        if (known) known.count++;
+        else if (reason) job.reasons.push({ message: reason, count: 1, example: id });
+        // refusals in a row: the session is being refused, so stop instead of running the whole list into the same wall
+        refused = outcome === "blocked" ? refused + 1 : 0;
+        if (refused >= REFUSED_AFTER) {
+          stop = true;
+          job.blocked = true;
+        }
       }
     }
-  });
-  let err = "";
-  p.stderr.on("data", (chunk: Buffer) => {
-    const s = chunk.toString();
-    job.failed += (s.match(/^ERROR/gm) ?? []).length;
-    err = s;
-  });
-  p.on("close", () => {
-    job.running = false;
-    job.current = null;
-    job.percent = null;
-    g.__ytProc = undefined;
-    clearPending(); // finished or cancelled on purpose: nothing to resume
-    if (!job.cancelled && !job.done.length && job.total) job.error = err.split("\n").find((l) => l.startsWith("ERROR"))?.slice(0, 200) ?? "Unduhan gagal.";
-  });
-  p.on("error", (e) => ((job.running = false), (job.error = e.message)));
+  };
+  void (async () => {
+    try {
+      await Promise.all(Array.from({ length: Math.min(WIDTH, ids.length) }, worker));
+    } finally {
+      job.running = false;
+      job.active = [];
+      const left = ids.filter((id) => !job.done.includes(id));
+      // finished or cancelled on purpose: nothing to resume (videos that failed on their own stay picked for a retry)
+      if (job.cancelled || !job.blocked) clearPending();
+      else keep(left); // stopped because YouTube refuses: the rest is offered again later
+      if (!job.cancelled && !job.blocked && !job.done.length) job.error = job.reasons[0]?.message ?? "Unduhan gagal.";
+    }
+  })();
   return job;
 }
 
-/** Stop the running download (yt-dlp and its ffmpeg child); finished files stay. */
+/** Stop the running download (every yt-dlp and its ffmpeg child); finished files stay. */
 export function cancelDownload() {
-  const p = g.__ytProc;
-  if (!p?.pid || !g.__ytJob?.running) return;
+  const procs = g.__ytProcs;
+  if (!procs?.size || !g.__ytJob?.running) return;
   g.__ytJob.cancelled = true;
-  if (process.platform === "win32") spawn("taskkill", ["/pid", String(p.pid), "/t", "/f"], { windowsHide: true });
-  else p.kill("SIGTERM");
+  for (const p of procs) {
+    if (process.platform === "win32") spawn("taskkill", ["/pid", String(p.pid), "/t", "/f"], { windowsHide: true });
+    else p.kill("SIGTERM");
+  }
 }
+
 
 /** Update yt-dlp in place (YouTube changes often break older versions). */
 export async function updateYtdlp() {

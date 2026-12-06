@@ -53,13 +53,40 @@ const readText = (file: string) => {
   }
 };
 
-/** Sidecar: copy a new bundle version into the data folder (its data/ and setting.toml are never in the bundle, so they survive). */
-function syncSidecar(rt: Runtime) {
-  if (rt.mode !== "sidecar" || !rt.bundle) return;
-  const want = readText(path.join(rt.bundle, "VERSION")) || "dev";
-  if (fs.existsSync(rt.exe) && readText(path.join(rt.root, "VERSION")) === want) return;
-  fs.mkdirSync(rt.root, { recursive: true });
-  fs.cpSync(rt.bundle, rt.root, { recursive: true, force: true });
+const VERSION_FILE = "VERSION";
+
+/**
+ * Sidecar: copy a new bundle version into the data folder (its data/ and setting.toml are never in the bundle,
+ * so they survive). "busy" = the installed engine is still the previous version and is running, so its files
+ * cannot be replaced yet; ensureRunning stops it first. VERSION is written last: it marks a complete copy.
+ */
+function syncSidecar(rt: Runtime): "ok" | "busy" | "failed" {
+  if (rt.mode !== "sidecar" || !rt.bundle) return "ok";
+  const want = readText(path.join(rt.bundle, VERSION_FILE)) || "dev";
+  if (readText(path.join(rt.root, VERSION_FILE)) === want) return "ok";
+  if (fs.existsSync(rt.exe) && fileInUse(rt.exe)) return "busy";
+  try {
+    fs.mkdirSync(rt.root, { recursive: true });
+    fs.cpSync(rt.bundle, rt.root, { recursive: true, force: true, filter: (src) => path.basename(src) !== VERSION_FILE });
+    fs.copyFileSync(path.join(rt.bundle, VERSION_FILE), path.join(rt.root, VERSION_FILE));
+    console.info(`[flow2api] engine ${want} installed`);
+    return "ok";
+  } catch (e) {
+    // said once per bundle, not on every status poll
+    if (gs.__flowSyncWarn !== want) console.warn("[flow2api] the new engine could not be installed:", e instanceof Error ? e.message : e);
+    gs.__flowSyncWarn = want;
+    return "failed";
+  }
+}
+
+/** Windows refuses to open a program for writing while it runs. */
+function fileInUse(file: string) {
+  try {
+    fs.closeSync(fs.openSync(file, "r+"));
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 /** Sidecar: first run writes setting.toml from flow2api's own example with a random API key / admin login. */
@@ -108,7 +135,7 @@ const healthy = (cfg: Flow2ApiConfig) =>
   fetch(`${cfg.baseUrl}/health`, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false);
 
 // One start attempt at a time across concurrent callers.
-const gs = globalThis as unknown as { __flowStart?: Promise<void> | null; __flowCapacity?: { want: number; done: Promise<void> }; __flowHeadedUntil?: number };
+const gs = globalThis as unknown as { __flowStart?: Promise<void> | null; __flowCapacity?: { want: number; done: Promise<void> }; __flowHeadedUntil?: number; __flowSyncWarn?: string; __flowUpdate?: Promise<void> | null };
 
 /**
  * Captcha browsers run hidden (headless) so no Chrome windows sit on the desktop. When Google turns the hidden
@@ -134,8 +161,27 @@ function writeHeadless(on: boolean) {
   return true;
 }
 
+/**
+ * A newer app brought a newer engine, but the previous one is still answering on the port (it outlives the app on
+ * Windows). Stop it and install the new bundle. Never in the middle of a generation: the update then waits for the
+ * next quiet moment, and the old engine keeps working until then.
+ */
+async function updateSidecar(cfg: Flow2ApiConfig, rt: Runtime) {
+  gs.__flowUpdate ??= (async () => {
+    const s = (await import("@/lib/video")).slotStats(); // lazy: lib/video imports settings, keep this module light
+    if (s.active || s.waiting) return;
+    await stopFlow2Api(cfg);
+    // the program's file is released a moment after the process is gone
+    for (let i = 0; i < 40 && fs.existsSync(rt.exe) && fileInUse(rt.exe); i++) await new Promise((r) => setTimeout(r, 250));
+    syncSidecar(rt);
+  })().finally(() => (gs.__flowUpdate = null));
+  await gs.__flowUpdate;
+}
+
 /** Start flow2api if it isn't answering yet (detached, logs to flow2api.log next to it). */
 async function ensureRunning(cfg: Flow2ApiConfig) {
+  const rt = runtime();
+  if (rt && syncSidecar(rt) === "busy" && (await healthy(cfg))) await updateSidecar(cfg, rt);
   if (await healthy(cfg)) return;
   gs.__flowStart ??= (async () => {
     const rt = runtime();
@@ -490,14 +536,11 @@ async function captchaRetry<T>(fn: () => Promise<T>, onProgress?: Progress) {
   }
 }
 
-export function restartFlow2Api() {
-  const state = rs.__flowRestart!;
-  state.running ??= (async () => {
-    state.gen++;
-    const cfg = loadFlow2ApiConfig();
-    if (!cfg) return;
-    const port = new URL(cfg.baseUrl).port || "80";
+/** The engine answering on its port, stopped (Windows: found by its listening port). Admin sessions end with it. */
+async function stopFlow2Api(cfg: Flow2ApiConfig) {
+  if (process.platform === "win32") {
     const { execFileSync } = await import("node:child_process");
+    const port = new URL(cfg.baseUrl).port || "80";
     const netstat = execFileSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8", windowsHide: true });
     const pid = netstat.split("\n").map((l) => l.trim().split(/\s+/)).find((c) => c[1]?.endsWith(`:${port}`) && c[3] === "LISTENING")?.[4];
     if (pid && pid !== "0") {
@@ -505,8 +548,18 @@ export function restartFlow2Api() {
         execFileSync("taskkill", ["/PID", pid, "/T", "/F"], { windowsHide: true, stdio: "ignore" });
       } catch {}
     }
-    for (let i = 0; i < 10 && (await healthy(cfg)); i++) await new Promise((r) => setTimeout(r, 500));
-    g.__flowAdmin = undefined; // admin sessions die with the process
+  }
+  for (let i = 0; i < 10 && (await healthy(cfg)); i++) await new Promise((r) => setTimeout(r, 500));
+  g.__flowAdmin = undefined; // admin sessions die with the process
+}
+
+export function restartFlow2Api() {
+  const state = rs.__flowRestart!;
+  state.running ??= (async () => {
+    state.gen++;
+    const cfg = loadFlow2ApiConfig();
+    if (!cfg) return;
+    await stopFlow2Api(cfg);
     await ensureRunning(cfg);
   })().finally(() => (state.running = null));
   return state.running;

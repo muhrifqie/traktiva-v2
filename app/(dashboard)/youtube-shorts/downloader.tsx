@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { Check, CheckCheck, CirclePause, Download, ExternalLink, Eye, EyeOff, FileText, FolderOpen, History, ImageIcon, Loader2, Music, RefreshCw, Search, Settings2, Square, Video, X } from "lucide-react";
+import { Check, CheckCheck, CircleAlert, CirclePause, Download, ExternalLink, Eye, EyeOff, FileText, FolderOpen, History, ImageIcon, Loader2, Music, RefreshCw, Search, Settings2, Square, Video, X } from "lucide-react";
 import { toast } from "sonner";
 import type { ChannelShorts, DownloadJob, DownloadOptions, PendingDownload } from "@/lib/youtube";
 import { discardPending, downloadShorts, downloadStatus, openShortsFolder, readChannel, resumeDownload, stopDownload, updateDownloader } from "./actions";
@@ -181,14 +181,26 @@ export function ShortsDownloader({ initialJob, history, pending: initialPending 
     setPicked(new Set());
   };
 
-  const currentTitle = job?.current ? (channel?.shorts.find((s) => s.id === job.current)?.title ?? job.current) : null;
-  const pct = job?.total ? ((job.done.length + (job.percent ?? 0) / 100) / job.total) * 100 : 0;
+  const active = job?.active ?? [];
+  const live = (id: string) => active.find((a) => a.id === id)?.percent ?? 0;
+  const titleOf = (id: string) => channel?.shorts.find((s) => s.id === id)?.title ?? id;
+  const pct = job?.total ? ((job.done.length + active.reduce((n, a) => n + a.percent, 0) / 100) / job.total) * 100 : 0;
+  const refused = !!job?.blocked && pending?.handle === job.handle;
 
   const banner = pending && !running && (
     <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[13px]">
       <CirclePause className="size-4 text-amber-500" />
       <span className="flex-1">
-        Unduhan <b>{pending.handle}</b> terhenti sebelum selesai (app ditutup): {pending.ids.length} {pending.options.format === "audio" ? "audio" : "Shorts"} tersisa.
+        {refused ? (
+          <>
+            Unduhan <b>{pending.handle}</b> dihentikan karena YouTube membatasi permintaan dari jaringan ini. Tunggu 1–2 jam, lalu lanjutkan:{" "}
+            <b>{pending.ids.length}</b> {pending.options.format === "audio" ? "audio" : "Shorts"} tersisa.
+          </>
+        ) : (
+          <>
+            Unduhan <b>{pending.handle}</b> terhenti sebelum selesai (app ditutup): {pending.ids.length} {pending.options.format === "audio" ? "audio" : "Shorts"} tersisa.
+          </>
+        )}
       </span>
       <button type="button" onClick={resume} className="h-8 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90">Lanjutkan</button>
       <button type="button" onClick={() => void discardPending().then(() => setPending(null))} className="h-8 rounded-lg px-3 text-xs hover:bg-accent">Abaikan</button>
@@ -299,7 +311,7 @@ export function ShortsDownloader({ initialJob, history, pending: initialPending 
                 {shown.map((s) => {
                   const done = have.has(s.id);
                   const on = picked.has(s.id) && !done;
-                  const now = running && job?.current === s.id;
+                  const now = running && active.some((a) => a.id === s.id);
                   return (
                     <div key={s.id} className={`group relative overflow-hidden rounded-lg border bg-muted transition-shadow ${on ? "ring-2 ring-[#ff3333]" : ""} ${done ? "opacity-60" : ""}`}>
                       <button type="button" disabled={done} onClick={() => toggle(s.id)} title={s.title} aria-pressed={on} aria-label={`${on ? "Batal pilih" : "Pilih"} ${s.title}`} className="block w-full text-left disabled:cursor-default">
@@ -315,7 +327,7 @@ export function ShortsDownloader({ initialJob, history, pending: initialPending 
                       </span>
                       {now && (
                         <span className="absolute inset-x-1.5 top-1/2 -translate-y-1/2 rounded-md bg-black/70 px-2 py-1 text-center text-[11px] font-medium text-white tabular-nums">
-                          <Loader2 className="mr-1 inline size-3 animate-spin" />{Math.round(job?.percent ?? 0)}%
+                          <Loader2 className="mr-1 inline size-3 animate-spin" />{Math.round(live(s.id))}%
                         </span>
                       )}
                       <a href={`https://www.youtube.com/shorts/${s.id}`} target="_blank" rel="noreferrer" title="Tonton di YouTube" className="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-md bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100">
@@ -339,7 +351,7 @@ export function ShortsDownloader({ initialJob, history, pending: initialPending 
               <div className="space-y-1.5">
                 <p className="text-xs text-muted-foreground">Kualitas video</p>
                 <Segmented value={opts.quality} onChange={(v) => setOpt("quality", v)} disabled={running || opts.format === "audio"} items={QUALITY} />
-                <p className="text-[11px] text-muted-foreground">{opts.format === "audio" ? "Audio saja, kualitas video tidak dipakai." : "H.264 + AAC, bisa langsung diunggah ke TikTok. Kalau resolusi itu tidak ada, diambil yang terdekat di bawahnya."}</p>
+                <p className="text-[11px] text-muted-foreground">{opts.format === "audio" ? "Audio saja, kualitas video tidak dipakai." : "H.264 + AAC, bisa langsung diunggah ke TikTok. Kalau resolusi itu tidak ada, diambil yang terdekat di bawahnya. Terbaik bisa lebih dari 80 MB per Short; 720p sekitar setengahnya."}</p>
               </div>
               <div className="space-y-2 border-t pt-3">
                 <Toggle icon={ImageIcon} label="Simpan thumbnail (.jpg)" checked={opts.thumbnail} onChange={(v) => setOpt("thumbnail", v)} disabled={running} />
@@ -350,12 +362,36 @@ export function ShortsDownloader({ initialJob, history, pending: initialPending 
             {job && (job.running || job.total > 0) && job.handle === channel.handle ? (
               <section className="space-y-2.5 rounded-xl border bg-card p-4">
                 <div className="flex items-center gap-2 text-[13px] font-medium">
-                  {job.running ? <Loader2 className="size-4 animate-spin text-[#ff3333]" /> : <Check className="size-4 text-status-ok" />}
-                  <span className="flex-1">{job.running ? "Mengunduh" : job.cancelled ? "Dibatalkan" : "Selesai"} {job.done.length}/{job.total}</span>
+                  {job.running ? <Loader2 className="size-4 animate-spin text-[#ff3333]" /> : job.blocked ? <CircleAlert className="size-4 text-status-progress" /> : job.failed ? <CircleAlert className="size-4 text-destructive" /> : <Check className="size-4 text-status-ok" />}
+                  <span className="flex-1">
+                    {job.running ? "Mengunduh" : job.cancelled ? "Dibatalkan" : job.blocked ? "Dihentikan" : "Selesai"} {job.done.length}/{job.total}
+                    {job.running && active.length > 1 && <span className="font-normal text-muted-foreground"> · {active.length} bersamaan</span>}
+                  </span>
                   {job.failed > 0 && <span className="text-xs text-destructive">{job.failed} gagal</span>}
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-[#ff3333] transition-[width]" style={{ width: `${pct}%` }} /></div>
-                {currentTitle && <p className="truncate text-xs text-muted-foreground" title={currentTitle}>{Math.round(job.percent ?? 0)}% · {currentTitle}</p>}
+                {job.running && active[0] && (
+                  <p className="truncate text-xs text-muted-foreground" title={titleOf(active[0].id)}>
+                    {Math.round(active[0].percent)}% · {titleOf(active[0].id)}
+                    {active.length > 1 && <span> · +{active.length - 1} lagi</span>}
+                  </p>
+                )}
+                {job.blocked && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    YouTube membatasi unduhan dari jaringan ini, jadi unduhannya dihentikan agar tidak semakin dibatasi. Tunggu 1–2 jam, lalu klik Lanjutkan.
+                  </p>
+                )}
+                {job.reasons.length > 0 && (
+                  <ul className="space-y-0.5 text-xs text-muted-foreground" aria-label="Penyebab gagal">
+                    <li className="font-medium text-foreground">Penyebab gagal:</li>
+                    {job.reasons.slice(0, 3).map((r) => (
+                      <li key={r.message} className="truncate" title={r.message}>
+                        <span className="tabular-nums text-destructive">{r.count}×</span> {r.message}
+                      </li>
+                    ))}
+                    {job.reasons.length > 3 && <li>…dan {job.reasons.length - 3} penyebab lain</li>}
+                  </ul>
+                )}
                 {job.error && <p className="text-xs text-destructive">{job.error}</p>}
                 <div className="grid grid-cols-2 gap-2">
                   {job.running ? (

@@ -1,7 +1,10 @@
 # Build the flow2api sidecar (onedir) into dist-sidecar/flow2api for the Traktiva installer.
-# Usage (PowerShell):  ./sidecar/flow2api/build.ps1 [-Src C:\BOT\flow2api]
-# Needs the flow2api source with its own venv (Python 3.11) and PyInstaller in that venv
-# (uv pip install --python <src>\.venv\Scripts\python.exe pyinstaller).
+# Usage (PowerShell 5.1 or 7):  ./sidecar/flow2api/build.ps1 [-Src C:\BOT\flow2api]
+# Needs the flow2api source with its own venv (Python 3.11) and PyInstaller in that venv.
+# New PC: git clone https://github.com/TheSmallHanCat/flow2api.git <dir>
+#         uv venv --python 3.11 <dir>\.venv
+#         uv pip install --python <dir>\.venv\Scripts\python.exe -r <dir>\requirements.txt pyinstaller
+# After rebuilding, restart the dev server: the running engine keeps its files locked.
 param([string]$Src = $(if ($env:FLOW2API_SRC) { $env:FLOW2API_SRC } else { "C:\BOT\flow2api" }))
 $ErrorActionPreference = "Stop"
 
@@ -13,8 +16,9 @@ $work = Join-Path $root "build\flow2api"
 
 # Traktiva's patches on top of upstream flow2api (Omni 360p aliases, ...): applied to the source once, skipped when
 # already there. A patch that no longer applies (upstream changed) stops the build.
+# (-q: "not applied yet" would go to stderr, which Windows PowerShell 5.1 turns into a build-stopping error)
 foreach ($patch in Get-ChildItem "$PSScriptRoot\patches" -Filter *.patch -ErrorAction SilentlyContinue) {
-  git -C $Src apply --check --reverse $patch.FullName 2>$null
+  git -C $Src apply --check --reverse -q $patch.FullName
   if ($LASTEXITCODE -eq 0) { Write-Host "patch sudah terpasang: $($patch.Name)"; continue }
   git -C $Src apply --whitespace=nowarn $patch.FullName
   if ($LASTEXITCODE -ne 0) { throw "Patch $($patch.Name) gagal dipasang ke $Src (flow2api upstream berubah?)" }
