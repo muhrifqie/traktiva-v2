@@ -1,6 +1,7 @@
 import "server-only";
 import type { Page } from "playwright-core";
 import { withProfile } from "@/lib/browser/chrome";
+import { notPosted } from "@/lib/platforms/upload-error";
 
 // Post one video through YouTube Studio's upload dialog in the channel's own Chrome profile, like a person would:
 // attach → title → description → audience → (more) tags + AI disclosure → Next ×3 → visibility → Save.
@@ -272,6 +273,7 @@ export async function uploadToYouTube(input: YouTubeUploadInput, onProgress: Upl
       if (!(await ok.isVisible().catch(() => false))) throw new Error("YouTube tidak mengonfirmasi publikasi dalam 90 detik. Cek YouTube Studio (mungkin masih Draf) sebelum mencoba lagi.");
       return { posted: true, videoId };
     } catch (e) {
+      const failure = published || e instanceof UploadLimitError ? e : await notPosted(page, e, "YouTube"); // before the cleanup below leaves the page
       // failed before publishing: remove the private draft Studio already made, so a retry does not pile them up
       if (videoId && !published) {
         onProgress("Gagal, menghapus draf yang terlanjur dibuat...");
@@ -279,7 +281,7 @@ export async function uploadToYouTube(input: YouTubeUploadInput, onProgress: Upl
         const removed = await deleteDraft(page, input.channelId, match).catch(() => false);
         if (!removed) scheduleDraftCleanup(input.sessionKey, input.channelId, match);
       }
-      throw e;
+      throw failure;
     } finally {
       await page.close().catch(() => {});
     }

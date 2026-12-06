@@ -177,7 +177,7 @@ export async function retryUpload(id: number) {
   if (!job) return;
   // keep a time that is still ahead (it goes to TikTok's schedule again); a past one posts now
   const at = job.scheduledAt.getTime() > Date.now() ? job.scheduledAt : new Date();
-  await db.update(uploadJobs).set({ status: "queued", error: null, progress: null, scheduledAt: at }).where(eq(uploadJobs.id, job.id));
+  await db.update(uploadJobs).set({ status: "queued", error: null, progress: null, scheduledAt: at, attempts: 0 }).where(eq(uploadJobs.id, job.id));
   refresh();
   kickUploads();
 }

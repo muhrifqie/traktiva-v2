@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, gte, isNotNull } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, lt } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { accountPosts, accounts, uploadJobs } from "@/lib/db/schema";
 
@@ -30,11 +30,11 @@ export async function hookInsights(): Promise<HookInsights> {
       const near = await db
         .select()
         .from(accountPosts)
-        .where(and(eq(accountPosts.accountId, j.accountId), gte(accountPosts.postedAt, new Date(from))))
+        .where(and(eq(accountPosts.accountId, j.accountId), gte(accountPosts.postedAt, new Date(from)), lt(accountPosts.postedAt, new Date(t + 3 * 3600_000))))
         .orderBy(accountPosts.postedAt)
-        .limit(10);
+        .limit(50);
       const want = norm(j.caption);
-      post = near.find((p) => p.postedAt && p.postedAt.getTime() < t + 3 * 3600_000 && (!want || norm(p.caption ?? "").startsWith(want.slice(0, 20))));
+      post = near.find((p) => p.postedAt && (!want || norm(p.caption ?? "").startsWith(want.slice(0, 20))));
       if (post) await db.update(uploadJobs).set({ postId: post.externalId }).where(eq(uploadJobs.id, j.id));
     }
     if (post && j.hook) matched.push({ postId: post.externalId, hook: j.hook, label: j.label, views: post.views, likes: post.likes });

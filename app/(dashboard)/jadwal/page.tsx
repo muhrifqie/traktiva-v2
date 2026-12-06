@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { CalendarDays } from "lucide-react";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, max } from "drizzle-orm";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { PageHeader } from "@/components/page-header";
 import { db } from "@/lib/db";
@@ -19,13 +19,26 @@ import { JadwalCalendar } from "./calendar";
 export const dynamic = "force-dynamic";
 
 
+const VERIFY_DAYS = 7; // older posts are not checked any more (no nagging forever)
+const SYNC_MARGIN_MS = 60 * 60_000; // a profile sync this long after the post time should already list it
+
+/**
+ * A TikTok job marked posted that the last profile sync did not find: maybe still under review, private or removed
+ * (request-time helper). YouTube jobs carry their video id from Studio, so they are never "missing".
+ */
+function notSeen(j: { status: string; postId: string | null; postedAt: Date | null }, platform: string, syncedAt: Date | null) {
+  if (platform !== "tiktok" || j.status !== "done" || j.postId || !j.postedAt || !syncedAt) return false;
+  const t = j.postedAt.getTime();
+  return t > Date.now() - VERIFY_DAYS * 86_400_000 && syncedAt.getTime() > t + SYNC_MARGIN_MS;
+}
+
 export default async function JadwalPage({ searchParams }: { searchParams: Promise<{ project?: string; tampilan?: string; akun?: string; tanggal?: string; video?: string | string[] }> }) {
   const { project, tampilan, akun, tanggal, video } = await searchParams;
   const date = tanggal && /^\d{4}-\d{2}-\d{2}$/.test(tanggal) ? tanggal : null; // a day clicked in the calendar
   // Kalender by default; the list (with the scheduling form) when asked, or when coming from a project to schedule it
   const view = tampilan === "daftar" || project || akun || date || video ? "daftar" : "kalender";
   await hookInsights().catch(() => null); // links finished jobs to the TikTok post the profile sync found (postId)
-  const [jobs, social, videos, etalase] = await Promise.all([
+  const [jobs, social, videos, etalase, syncs] = await Promise.all([
     db
       .select({ job: uploadJobs, username: accounts.username, platform: accounts.platform, project: { title: videoProjects.title, presetId: videoProjects.presetId, product: videoProjects.product }, views: accountPosts.views })
       .from(uploadJobs)
@@ -41,7 +54,10 @@ export default async function JadwalPage({ searchParams }: { searchParams: Promi
       .select({ accountId: showcaseProducts.accountId, productId: showcaseProducts.productId, title: showcaseProducts.title, price: showcaseProducts.price, stock: showcaseProducts.stock, inStock: showcaseProducts.inStock, hidden: showcaseProducts.hidden, cover: showcaseProducts.cover })
       .from(showcaseProducts)
       .orderBy(asc(showcaseProducts.position)),
+    // last time a profile sync actually read this account's posts (a sync whose video list failed writes none)
+    db.select({ accountId: accountPosts.accountId, at: max(accountPosts.updatedAt) }).from(accountPosts).groupBy(accountPosts.accountId),
   ]);
+  const syncedAt = new Map(syncs.map((s) => [s.accountId, s.at]));
   const tiktok = social.filter((a) => a.platform === "tiktok");
   const youtube = social.filter((a) => a.platform === "youtube");
   const [tips, provenTags, limits] = await Promise.all([
@@ -58,7 +74,7 @@ export default async function JadwalPage({ searchParams }: { searchParams: Promi
       ])
     : [[], {}];
 
-  const mapped = jobs.map((j) => ({ ...j.job, scheduledAt: j.job.scheduledAt.getTime(), postedAt: j.job.postedAt?.getTime() ?? null, createdAt: j.job.createdAt.getTime(), username: j.username, platform: j.platform, title: j.project?.presetId ? projectName(j.project as Parameters<typeof projectName>[0]) : null, views: j.views ?? null }));
+  const mapped = jobs.map((j) => ({ ...j.job, scheduledAt: j.job.scheduledAt.getTime(), postedAt: j.job.postedAt?.getTime() ?? null, createdAt: j.job.createdAt.getTime(), username: j.username, platform: j.platform, title: j.project?.presetId ? projectName(j.project as Parameters<typeof projectName>[0]) : null, views: j.views ?? null, notSeen: notSeen(j.job, j.platform, syncedAt.get(j.job.accountId) ?? null) }));
 
   return (
     <>

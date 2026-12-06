@@ -1,6 +1,7 @@
 import "server-only";
 import type { Page } from "playwright-core";
 import { withProfile } from "@/lib/browser/chrome";
+import { notPosted } from "@/lib/platforms/upload-error";
 
 // Post one video through TikTok Studio web (tiktok.com/tiktokstudio/upload) in the account's own Chrome profile,
 // driven like a person would: attach file → wait for the upload → caption → product link (keranjang) → Post.
@@ -335,6 +336,7 @@ async function setSchedule(page: Page, at: number, onProgress: UploadProgress) {
 export async function uploadToTikTok(input: UploadInput, onProgress: UploadProgress = () => {}) {
   return withProfile(input.sessionKey, { headless: !input.visible }, async (ctx) => {
     const page = await ctx.newPage();
+    let pressed = false;
     try {
       onProgress("Membuka TikTok Studio...");
       await page.goto(UPLOAD_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
@@ -365,6 +367,7 @@ export async function uploadToTikTok(input: UploadInput, onProgress: UploadProgr
       }
       onProgress(input.scheduleAt ? "Menekan Jadwalkan..." : "Menekan Post...");
       await page.locator(POST).scrollIntoViewIfNeeded().catch(() => {});
+      pressed = true; // from here on the video may be live
       await page.locator(POST).click({ timeout: 15_000 });
       // confirmation dialogs ("Post now", content check not finished, …) and the success message
       const deadline = Date.now() + 120_000;
@@ -382,6 +385,8 @@ export async function uploadToTikTok(input: UploadInput, onProgress: UploadProgr
         }
       }
       throw new Error("TikTok tidak mengonfirmasi postingan dalam 2 menit. Cek manual di TikTok Studio sebelum mencoba lagi.");
+    } catch (e) {
+      throw pressed ? e : await notPosted(page, e, "TikTok");
     } finally {
       await page.close().catch(() => {});
     }

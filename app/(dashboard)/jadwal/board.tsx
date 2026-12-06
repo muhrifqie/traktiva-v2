@@ -19,7 +19,7 @@ type EtalaseItem = { accountId: number; productId: string; title: string; price:
 /** A showcase product can be linked only when TikTok shows it as available (in stock, not hidden). */
 const usable = (e: EtalaseItem) => e.inStock && !e.hidden && e.stock !== 0;
 
-type Job = Omit<UploadJob, "scheduledAt" | "postedAt" | "createdAt"> & { scheduledAt: number; postedAt: number | null; createdAt: number; username: string; platform: Parameters<typeof PlatformIcon>[0]["platform"]; title: string | null; views: number | null };
+type Job = Omit<UploadJob, "scheduledAt" | "postedAt" | "createdAt"> & { scheduledAt: number; postedAt: number | null; createdAt: number; username: string; platform: Parameters<typeof PlatformIcon>[0]["platform"]; title: string | null; views: number | null; notSeen: boolean };
 
 const card = "rounded-xl border bg-card p-4";
 const field = "h-8 w-full rounded-md border bg-background px-2.5 text-[13px] outline-none focus:border-ring";
@@ -138,6 +138,7 @@ const postUrl = (j: { platform: string; username: string; postId: string | null 
   !j.postId ? null : j.platform === "youtube" ? `https://www.youtube.com/shorts/${j.postId}` : j.platform === "tiktok" ? `https://www.tiktok.com/@${j.username}/video/${j.postId}` : null;
 const MAX_AHEAD_DAYS = 9; // = SCHEDULE_MAX_DAYS in lib/uploads.ts (TikTok Studio schedules ~10 days ahead)
 const SCHEDULED = { label: "Terjadwal di TikTok", cls: "bg-status-ok/12 text-status-ok" };
+const NOT_SEEN = { label: "Belum terlihat", cls: "bg-amber-500/12 text-amber-600 dark:text-amber-400" };
 const STATUS: Record<Job["status"], { label: string; cls: string }> = {
   queued: { label: "Antre", cls: "bg-[#5e6ad2]/12 text-[#7b86f0]" },
   uploading: { label: "Mengunggah", cls: "bg-amber-500/12 text-amber-600 dark:text-amber-400" },
@@ -347,19 +348,19 @@ export function JadwalBoard({
   const postedAll = jobs.filter((j) => j.status === "done" && j.postedAt && j.postedAt <= now).length;
   // waiting = not uploaded yet + uploaded and waiting for TikTok to publish
   const waiting = [...live, ...jobs.filter(atTikTok)].sort((a, b) => a.scheduledAt - b.scheduledAt);
-  const failedCount = jobs.filter((j) => j.status === "failed").length;
+  const toCheck = jobs.filter((j) => j.status === "failed" || j.notSeen);
 
   const groups: [string, Job[]][] = [
     ["Antre & berjalan", jobs.filter((j) => j.status === "queued" || j.status === "uploading").sort((a, b) => a.scheduledAt - b.scheduledAt)],
-    ["Perlu dicek", jobs.filter((j) => j.status === "failed")],
+    ["Perlu dicek", toCheck],
     // done = scheduled at TikTok (goes live later) or already live; shown as video cards
-    ["Riwayat", jobs.filter((j) => j.status === "done" || j.status === "cancelled").sort((a, b) => b.scheduledAt - a.scheduledAt)],
+    ["Riwayat", jobs.filter((j) => (j.status === "done" && !j.notSeen) || j.status === "cancelled").sort((a, b) => b.scheduledAt - a.scheduledAt)],
   ];
 
   return (
     <div className="flex-1 space-y-4">
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Kpi label="Terposting" value={String(postedAll)} sub={`${posted7} dalam 7 hari terakhir${failedCount ? ` · ${failedCount} gagal perlu dicek` : ""}`} />
+      <Kpi label="Terposting" value={String(postedAll)} sub={`${posted7} dalam 7 hari terakhir${toCheck.length ? ` · ${toCheck.length} perlu dicek` : ""}`} />
       <Kpi label="Antrian jadwal" value={String(waiting.length)} sub={waiting[0] ? `berikutnya tayang ${when.format(waiting[0].scheduledAt)}` : "kosong"} />
       <Kpi label="Siap diposting" value={String(ready.length)} sub="video belum dijadwalkan" accent={ready.length > 0} />
       <Kpi label="Jam terbaik" value={tip?.hours[0] ? `${String(tip.hours[0].hour).padStart(2, "0")}.00` : "19.00"} sub={tip?.fromHistory ? "dari postingan akunmu" : "jam ramai umum TikTok"} />
@@ -633,7 +634,7 @@ export function JadwalBoard({
               <ul className="divide-y">
                 {list.map((j) => (
                   <li key={j.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5">
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${(atTikTok(j) ? SCHEDULED : STATUS[j.status]).cls}`}>{(atTikTok(j) ? SCHEDULED : STATUS[j.status]).label}</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${(atTikTok(j) ? SCHEDULED : j.notSeen ? NOT_SEEN : STATUS[j.status]).cls}`}>{(atTikTok(j) ? SCHEDULED : j.notSeen ? NOT_SEEN : STATUS[j.status]).label}</span>
                     {/* the video itself: click to play */}
                     <button
                       type="button"
@@ -661,6 +662,8 @@ export function JadwalBoard({
                             <ExternalLink className="size-3" /> Lihat postingan di {j.platform === "youtube" ? "YouTube" : "TikTok"}
                             {j.views != null && <span className="inline-flex items-center gap-0.5 font-normal text-muted-foreground"><Eye className="size-3" /> {j.views.toLocaleString("id-ID")} penonton</span>}
                           </a>
+                        ) : j.notSeen ? (
+                          <p className="text-[11px] text-amber-600 dark:text-amber-400">Tidak ditemukan di profil @{j.username} setelah sinkron terakhir. Cek TikTok Studio → Postingan: bisa masih ditinjau, privat, atau ditolak.</p>
                         ) : (
                           <p className="text-[11px] text-muted-foreground">Sudah tayang · link postingan muncul setelah profil tersinkron</p>
                         )

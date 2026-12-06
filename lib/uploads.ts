@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { accounts, uploadJobs } from "@/lib/db/schema";
 import { resolveMedia } from "@/lib/media";
 import { uploadToTikTok } from "@/lib/platforms/tiktok-upload";
+import { NotPostedError } from "@/lib/platforms/upload-error";
 import { UploadLimitError, uploadToYouTube } from "@/lib/platforms/youtube-upload";
 import { uploadToFacebook, uploadToInstagram } from "@/lib/platforms/meta-upload";
 import { FB_IDENTITIES, type FacebookIdentities } from "@/lib/platforms/meta";
@@ -24,10 +25,33 @@ export const SCHEDULE_LEAD_MIN = 20;
 const scheduleFor = (scheduledAt: Date) => (scheduledAt.getTime() - Date.now() >= SCHEDULE_LEAD_MIN * 60_000 ? scheduledAt.getTime() : null);
 /** TikTok Studio only schedules ~10 days ahead: a job further out waits in the queue until it is within this range. */
 export const SCHEDULE_MAX_DAYS = 9;
-const g = globalThis as unknown as { __uploadTimer?: ReturnType<typeof setInterval>; __uploadBusy?: boolean };
+/** Waits before the automatic retries of an upload that failed before Post/Save was pressed (then it is "failed"). */
+const RETRY_DELAYS_MIN = [5, 15];
+/** Glitches another try can fix (browser, network, a slow page). A login, missing product, captcha… needs the owner. */
+const TRANSIENT = /timeout|timed out|terlalu lama|net::|ERR_|ECONN|has been closed|crash|tidak muncul|tidak bisa diklik|menolak upload/i;
+const g = globalThis as unknown as { __uploadTimer?: ReturnType<typeof setInterval>; __uploadBusy?: boolean; __retryAt?: Map<number, number> };
+const retryAt = () => (g.__retryAt ??= new Map());
 
 async function setJob(id: number, patch: Partial<typeof uploadJobs.$inferInsert>) {
   await db.update(uploadJobs).set(patch).where(eq(uploadJobs.id, id));
+}
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).split(/\r?\n/)[0].slice(0, 300);
+
+/**
+ * A run that threw. Runner runs (not "Posting sekarang" / dry runs) that stopped before Post/Save on a glitch go back
+ * to the queue for a later try; everything else is "failed" for the owner to check.
+ */
+async function failJob(job: typeof uploadJobs.$inferSelect, e: unknown, auto: boolean) {
+  const error = errText(e);
+  const tries = job.attempts + 1; // this run included
+  const retryable = auto && e instanceof NotPostedError && TRANSIENT.test(error);
+  const wait = retryable ? RETRY_DELAYS_MIN[tries - 1] : undefined;
+  if (wait == null) return setJob(job.id, { status: "failed", progress: null, error: retryable ? `${error} (sudah dicoba ${tries}x, belum terposting)` : error });
+  const at = Date.now() + wait * 60_000;
+  retryAt().set(job.id, at);
+  const time = new Date(at).toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit" });
+  await setJob(job.id, { status: "queued", error: null, progress: `Belum terposting (${error.slice(0, 120)}). Dicoba lagi otomatis pukul ${time}, percobaan ${tries + 1} dari ${RETRY_DELAYS_MIN.length + 1}.` });
 }
 
 /** True while an upload drives a TikTok Chrome profile (lib/profile-autosync.ts waits for it). */
@@ -44,6 +68,7 @@ export async function tickUploads() {
   try {
     const waiting = await db.select().from(uploadJobs).where(eq(uploadJobs.status, "queued")).orderBy(asc(uploadJobs.scheduledAt)).limit(200); // all of them in practice: capped/waiting ones are skipped, the rest must still be seen
     for (const job of waiting) {
+      if ((retryAt().get(job.id) ?? 0) > Date.now()) continue; // waiting for its automatic retry
       const acc = await db.select().from(accounts).where(eq(accounts.id, job.accountId)).get();
       const yt = acc?.platform === "youtube";
       // YouTube, Instagram and Facebook can't be scheduled on their web apps: they are posted at their own time
@@ -93,15 +118,17 @@ async function runJob(id: number, acc: Acc, dryRun = false, postNow = false) {
   const job = await db.select().from(uploadJobs).where(eq(uploadJobs.id, id)).get();
   if (!job) return; // deleted meanwhile
   const sessionKey = acc.sessionKey!;
-  await setJob(id, { status: "uploading", progress: "Menyiapkan...", error: null, attempts: job.attempts + 1 });
+  retryAt().delete(id);
+  await setJob(id, { status: "uploading", progress: "Menyiapkan...", error: null, attempts: dryRun ? job.attempts : job.attempts + 1 });
+  const auto = !dryRun && !postNow;
   let last = 0;
   const onProgress = (stage: string) => {
     if (Date.now() - last < 1500) return; // throttle DB writes
     last = Date.now();
     void setJob(id, { progress: stage });
   };
-  if (acc.platform === "youtube") return runYouTubeJob(job, acc, dryRun, onProgress);
-  if (acc.platform === "instagram" || acc.platform === "facebook") return runMetaJob(job, acc, dryRun, onProgress);
+  if (acc.platform === "youtube") return runYouTubeJob(job, acc, dryRun, auto, onProgress);
+  if (acc.platform === "instagram" || acc.platform === "facebook") return runMetaJob(job, acc, dryRun, auto, onProgress);
   try {
     const scheduleAt = postNow ? null : scheduleFor(job.scheduledAt);
     const r = await uploadToTikTok(
@@ -117,12 +144,12 @@ async function runJob(id: number, acc: Acc, dryRun = false, postNow = false) {
           : { status: "done", progress: null, postedAt: new Date() },
     );
   } catch (e) {
-    await setJob(id, { status: "failed", progress: null, error: e instanceof Error ? e.message.slice(0, 300) : String(e) });
+    await failJob(job, e, auto);
   }
 }
 
 /** One YouTube job through YouTube Studio: posted now with its visibility (the runner calls it at its time). */
-async function runYouTubeJob(job: typeof uploadJobs.$inferSelect, acc: Acc, dryRun: boolean, onProgress: (s: string) => void) {
+async function runYouTubeJob(job: typeof uploadJobs.$inferSelect, acc: Acc, dryRun: boolean, auto: boolean, onProgress: (s: string) => void) {
   try {
     if (!acc.externalId?.startsWith("UC")) throw new Error("Channel YouTube ini belum dikenali (login ulang di menu YouTube).");
     const m = job.meta ?? {};
@@ -154,12 +181,12 @@ async function runYouTubeJob(job: typeof uploadJobs.$inferSelect, acc: Acc, dryR
       await setJob(job.id, { status: "queued", progress: null, error: e.message }); // retried by itself after 24 h
       return;
     }
-    await setJob(job.id, { status: "failed", progress: null, error: e instanceof Error ? e.message.slice(0, 300) : String(e) });
+    await failJob(job, e, auto);
   }
 }
 
 /** One Instagram / Facebook job: a Reel posted now through the site (the runner calls it at its time). */
-async function runMetaJob(job: typeof uploadJobs.$inferSelect, acc: Acc, dryRun: boolean, onProgress: (s: string) => void) {
+async function runMetaJob(job: typeof uploadJobs.$inferSelect, acc: Acc, dryRun: boolean, auto: boolean, onProgress: (s: string) => void) {
   try {
     const base = { sessionKey: acc.sessionKey!, file: resolveMedia(job.video), caption: job.caption, dryRun, visible: process.env.TRAKTIVA_UPLOAD_HEADLESS !== "1" };
     let postAs: { kind: "user" | "page"; id: string; name: string } | null = null;
@@ -170,7 +197,7 @@ async function runMetaJob(job: typeof uploadJobs.$inferSelect, acc: Acc, dryRun:
     const r = acc.platform === "instagram" ? await uploadToInstagram(base, onProgress) : await uploadToFacebook({ ...base, postAs }, onProgress);
     await setJob(job.id, !r.posted ? { status: "queued", progress: "Uji coba berhasil: siap diunggah." } : { status: "done", progress: null, postedAt: new Date() });
   } catch (e) {
-    await setJob(job.id, { status: "failed", progress: null, error: e instanceof Error ? e.message.slice(0, 300) : String(e) });
+    await failJob(job, e, auto); // Meta uploads do not mark the Post press yet: never retried
   }
 }
 
