@@ -309,22 +309,14 @@ export async function uploadToYouTube(input: YouTubeUploadInput, onProgress: Upl
       // accepted only when Studio confirms: the share dialog ("Video dipublikasikan / disimpan") or the
       // still-processing one. A closed/hidden upload dialog alone is not proof (that left 8 Shorts as drafts).
       const ok = page.locator("ytcp-video-share-dialog:visible, ytcp-uploads-still-processing-dialog:visible").first();
-      // "We're still checking your content": Got it, wait for the checks, press Publish again; only after 15 minutes
-      // "Publish anyway" so the schedule still goes out
+      // "We're still checking your content": publish right away ("Publish anyway"), the owner's choice
       const checking = page.getByText(/still checking your content|masih memeriksa konten/i).first();
-      const checkUntil = Date.now() + 15 * 60_000;
-      for (;;) {
-        await tap(done);
-        const t = Date.now() + 20_000;
-        while (Date.now() < t && !(await ok.isVisible().catch(() => false)) && !(await checking.isVisible().catch(() => false))) await sleep(1500);
-        if (!(await checking.isVisible().catch(() => false))) break;
-        if (Date.now() > checkUntil) {
-          await page.getByRole("button", { name: /publish anyway|tetap publikasikan/i }).first().click({ timeout: 8000 });
-          break;
-        }
-        onProgress("YouTube masih memeriksa konten, menunggu sebelum publikasi...");
-        await page.getByRole("button", { name: /^\s*(got it|oke|mengerti|ok)\s*$/i }).first().click({ timeout: 8000 }).catch(() => {});
-        await sleep(45_000);
+      await tap(done);
+      const t = Date.now() + 20_000;
+      while (Date.now() < t && !(await ok.isVisible().catch(() => false)) && !(await checking.isVisible().catch(() => false))) await sleep(1500);
+      if (await checking.isVisible().catch(() => false)) {
+        onProgress("YouTube masih memeriksa konten, langsung dipublikasikan...");
+        await page.getByRole("button", { name: /publish anyway|tetap publikasikan|tetap publikasi/i }).first().click({ timeout: 8000 });
       }
       const deadline = Date.now() + 90_000;
       while (Date.now() < deadline && !(await ok.isVisible().catch(() => false))) await sleep(2000);
