@@ -100,6 +100,48 @@ async function waitUploaded(page: Page, onProgress: UploadProgress, timeoutMs = 
   throw new Error("Upload ke YouTube terlalu lama (lebih dari 15 menit).");
 }
 
+/** After Save: keep the page until no upload is still being sent (closing it would cancel the transfer). */
+async function waitSent(page: Page, timeoutMs = 15 * 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const text = (await page.locator(`${DLG}, ytcp-multi-progress-monitor`).allInnerTexts().catch(() => [])).join(" ");
+    if (!/mengupload|uploading/i.test(text)) return;
+    await sleep(3000);
+  }
+}
+
+/** The video's real state in Studio's content list, found by id (else exact title): live, still a draft, or not found. */
+async function publishState(page: Page, channelId: string, match: { videoId?: string; title?: string }): Promise<"live" | "draft" | null> {
+  const want = (match.title ?? "").trim();
+  for (let round = 0; round < 3; round++) {
+    for (const tab of ["short", "upload"]) {
+      await page.goto(`${STUDIO}/channel/${channelId}/videos/${tab}`, { waitUntil: "load", timeout: 60_000 });
+      await sleep(6000);
+      const rows = page.locator("ytcp-video-row");
+      let i = match.videoId
+        ? await page
+            .evaluate((id) => [...document.querySelectorAll("ytcp-video-row")].findIndex((r) => [...r.querySelectorAll("a")].some((a) => (a as HTMLAnchorElement).href.includes(id))), match.videoId)
+            .catch(() => -1)
+        : -1;
+      if (i < 0 && want) {
+        const n = Math.min(await rows.count(), 30);
+        for (let k = 0; k < n && i < 0; k++) {
+          const t = ((await rows.nth(k).locator("#video-title").first().textContent().catch(() => "")) ?? "").trim();
+          if (t === want) i = k;
+        }
+      }
+      if (i < 0) continue;
+      const row = rows.nth(i);
+      const title = (await row.locator("#video-title").first().textContent().catch(() => "")) ?? "";
+      const text = ((await row.textContent().catch(() => "")) ?? "").split(title).join(" ").replace(/\s+/g, " ");
+      if (/\b(draft|draf)\b|resume upload|lanjutkan upload/i.test(text)) return "draft";
+      if (/\b(public|publik|unlisted|tidak publik|private|pribadi)\b/i.test(text)) return "live";
+    }
+    await sleep(15_000);
+  }
+  return null;
+}
+
 /** Delete a draft this run created (dry run, or a run that failed before publishing): row menu "Hapus selamanya". */
 export async function deleteDraft(page: Page, channelId: string, match: { videoId?: string; title?: string }, waitRounds = 1) {
   for (const tab of ["short", "upload"]) {
@@ -264,14 +306,39 @@ export async function uploadToYouTube(input: YouTubeUploadInput, onProgress: Upl
       onProgress("Menekan Simpan...");
       published = true; // from here on the video may be live: never delete it
       const done = page.locator(`${DLG} #done-button:visible`).first();
-      await tap(done);
       // accepted only when Studio confirms: the share dialog ("Video dipublikasikan / disimpan") or the
       // still-processing one. A closed/hidden upload dialog alone is not proof (that left 8 Shorts as drafts).
       const ok = page.locator("ytcp-video-share-dialog:visible, ytcp-uploads-still-processing-dialog:visible").first();
+      // "We're still checking your content": Got it, wait for the checks, press Publish again; only after 15 minutes
+      // "Publish anyway" so the schedule still goes out
+      const checking = page.getByText(/still checking your content|masih memeriksa konten/i).first();
+      const checkUntil = Date.now() + 15 * 60_000;
+      for (;;) {
+        await tap(done);
+        const t = Date.now() + 20_000;
+        while (Date.now() < t && !(await ok.isVisible().catch(() => false)) && !(await checking.isVisible().catch(() => false))) await sleep(1500);
+        if (!(await checking.isVisible().catch(() => false))) break;
+        if (Date.now() > checkUntil) {
+          await page.getByRole("button", { name: /publish anyway|tetap publikasikan/i }).first().click({ timeout: 8000 });
+          break;
+        }
+        onProgress("YouTube masih memeriksa konten, menunggu sebelum publikasi...");
+        await page.getByRole("button", { name: /^\s*(got it|oke|mengerti|ok)\s*$/i }).first().click({ timeout: 8000 }).catch(() => {});
+        await sleep(45_000);
+      }
       const deadline = Date.now() + 90_000;
       while (Date.now() < deadline && !(await ok.isVisible().catch(() => false))) await sleep(2000);
-      if (!(await ok.isVisible().catch(() => false))) throw new Error("YouTube tidak mengonfirmasi publikasi dalam 90 detik. Cek YouTube Studio (mungkin masih Draf) sebelum mencoba lagi.");
-      return { posted: true, videoId };
+      if (await ok.isVisible().catch(() => false)) return { posted: true, videoId };
+      // Studio does not always show that dialog: ask the content list instead. Leaving the page while the file is still
+      // being sent cancels it (that left drafts with "Resume upload"), so wait for the transfer first.
+      onProgress("Memastikan status video di YouTube Studio...");
+      await waitSent(page);
+      videoId ??= await readId();
+      const state = await publishState(page, input.channelId, { videoId: videoId ?? undefined, title: input.title.slice(0, 100) });
+      if (state === "live") return { posted: true, videoId };
+      throw new Error(state === "draft"
+        ? "Video tersimpan sebagai Draf di YouTube Studio, belum tayang. Publikasikan dari Studio atau coba lagi."
+        : "YouTube tidak mengonfirmasi publikasi. Cek YouTube Studio (mungkin masih Draf) sebelum mencoba lagi.");
     } catch (e) {
       const failure = published || e instanceof UploadLimitError ? e : await notPosted(page, e, "YouTube"); // before the cleanup below leaves the page
       // failed before publishing: remove the private draft Studio already made, so a retry does not pile them up

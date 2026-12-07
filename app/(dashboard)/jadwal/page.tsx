@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { CalendarDays } from "lucide-react";
-import { and, asc, desc, eq, inArray, max } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, max, notInArray } from "drizzle-orm";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { PageHeader } from "@/components/page-header";
 import { db } from "@/lib/db";
@@ -9,7 +9,7 @@ import { provenHashtagsFor } from "@/lib/hashtags";
 import { hookInsights } from "@/lib/insights";
 import { projectName } from "@/lib/presets";
 import { bestHours, MAX_PER_DAY, scheduleTips } from "@/lib/schedule-tips";
-import { pickActive, writingRules, youtubeUploadDefaults } from "@/lib/settings";
+import { getSettings, pickActive, writingRules, youtubeUploadDefaults, youtubeUploadTemplates } from "@/lib/settings";
 import { uploadLimitUntil } from "@/lib/youtube-limit";
 import { MIN_GAP_MIN } from "@/lib/uploads";
 import { listUploadable } from "./actions";
@@ -38,15 +38,20 @@ export default async function JadwalPage({ searchParams }: { searchParams: Promi
   // Kalender by default; the list (with the scheduling form) when asked, or when coming from a project to schedule it
   const view = tampilan === "daftar" || project || akun || date || video ? "daftar" : "kalender";
   await hookInsights().catch(() => null); // links finished jobs to the TikTok post the profile sync found (postId)
-  const [jobs, social, videos, etalase, syncs] = await Promise.all([
+  // every job still to upload (a long queue must show from today), plus the latest 150 finished ones
+  const ACTIVE = ["queued", "uploading"] as const;
+  const jobRows = (active: boolean) =>
     db
       .select({ job: uploadJobs, username: accounts.username, platform: accounts.platform, project: { title: videoProjects.title, presetId: videoProjects.presetId, product: videoProjects.product }, views: accountPosts.views })
       .from(uploadJobs)
       .innerJoin(accounts, eq(accounts.id, uploadJobs.accountId))
       .leftJoin(videoProjects, eq(videoProjects.id, uploadJobs.projectId))
       .leftJoin(accountPosts, and(eq(accountPosts.accountId, uploadJobs.accountId), eq(accountPosts.externalId, uploadJobs.postId)))
+      .where(active ? inArray(uploadJobs.status, [...ACTIVE]) : notInArray(uploadJobs.status, [...ACTIVE]))
       .orderBy(desc(uploadJobs.scheduledAt))
-      .limit(150),
+      .limit(active ? 5000 : 150);
+  const [jobs, social, videos, etalase, syncs] = await Promise.all([
+    Promise.all([jobRows(true), jobRows(false)]).then(([a, b]) => [...a, ...b].sort((x, y) => y.job.scheduledAt.getTime() - x.job.scheduledAt.getTime())),
     db.select({ id: accounts.id, username: accounts.username, status: accounts.status, platform: accounts.platform, displayName: accounts.displayName, avatarUrl: accounts.avatarUrl }).from(accounts).where(inArray(accounts.platform, ["tiktok", "youtube", "instagram", "facebook"])),
     listUploadable(),
     // each account's affiliate showcase (synced in TikTok Shop): the product picker's options
@@ -90,9 +95,11 @@ export default async function JadwalPage({ searchParams }: { searchParams: Promi
       {view === "kalender" ? (
         <JadwalCalendar
           accounts={social.map((a) => ({ id: a.id, platform: a.platform, avatar: a.avatarUrl, active: a.status === "active", name: a.platform === "youtube" || a.platform === "facebook" ? a.displayName || a.username : `@${a.username}` }))}
-          videos={videos.map((v) => ({ rel: v.video, title: v.judul ?? (v.label === "Video utama" ? v.title : `${v.title} · ${v.label}`), group: v.projectId === 0 ? "editor" : "proyek" }))}
+          videos={videos.map((v) => ({ rel: v.video, title: v.judul ?? (v.label === "Video utama" ? v.title : `${v.title} · ${v.label}`), group: v.projectId === 0 ? "editor" : "proyek", source: v.source, order: v.order ?? v.video }))}
+          sources={getSettings().calendarSources ?? {}}
           jobs={mapped.filter((j) => j.status !== "cancelled").map(({ id, scheduledAt, postedAt, status, accountId, video, label, title, videoTitle, caption, views, error, progress }) => ({ id, scheduledAt, postedAt, status, accountId, video, label, title, videoTitle, caption, views, error, progress }))}
           ytDefaults={youtubeUploadDefaults()}
+          ytTemplates={youtubeUploadTemplates(youtube.map((a) => a.id))}
           initialDrafts={plan.map((d) => ({ id: d.id, rel: d.video, title: d.title, channelId: d.accountId, day: d.day, time: d.time }))}
           best={best}
         />
@@ -101,6 +108,7 @@ export default async function JadwalPage({ searchParams }: { searchParams: Promi
         jobs={mapped}
         accounts={social}
         ytDefaults={youtubeUploadDefaults()}
+        ytTemplates={youtubeUploadTemplates(youtube.map((a) => a.id))}
         ytLimited={ytLimited}
         videos={videos}
         etalase={etalase}

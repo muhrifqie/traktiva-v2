@@ -11,7 +11,7 @@ import { accounts, uploadJobs } from "@/lib/db/schema";
 import { PLATFORM } from "@/lib/platforms";
 import { YT_CACHE, ytSummary, type YouTubeCache } from "@/lib/platforms/youtube-studio";
 import { VERIFY_URL } from "@/lib/platforms/youtube-upload";
-import { youtubeUploadDefaults } from "@/lib/settings";
+import { hasOwnYouTubeUpload, youtubeUploadFor } from "@/lib/settings";
 import { getShopCache } from "@/lib/showcase";
 import { uploadLimitUntil } from "@/lib/youtube-limit";
 import { UploadSettings } from "../youtube/upload-settings";
@@ -23,7 +23,7 @@ const timeFmt = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short
 const COLOR = PLATFORM.youtube.color;
 
 // Tab 1 of one YouTube channel (opened from its card on /youtube): the channel, its numbers, login state,
-// and the upload template (shared by every channel).
+// and its upload template (its own, else the general one).
 export default async function YouTubeChannelPage({ searchParams }: PageProps<"/youtube-channel">) {
   const { akun } = await searchParams;
   const list = await db.select().from(accounts).where(eq(accounts.platform, "youtube")).orderBy(asc(accounts.username));
@@ -87,7 +87,7 @@ export default async function YouTubeChannelPage({ searchParams }: PageProps<"/y
           ]}
         />
 
-        <UploadSettings initial={youtubeUploadDefaults()} />
+        <UploadSettings key={`${a.id}-${hasOwnYouTubeUpload(a.id)}`} initial={youtubeUploadFor(a.id)} accountId={a.id} own={hasOwnYouTubeUpload(a.id)} />
       </div>
     </>
   );

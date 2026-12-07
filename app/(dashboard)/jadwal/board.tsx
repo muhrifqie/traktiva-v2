@@ -151,9 +151,10 @@ type Account = { id: number; username: string; status: string; platform: string;
 const accName = (a: Account) => (a.platform === "youtube" ? `${a.displayName || a.username} (YouTube)` : `@${a.username}`);
 
 export function JadwalBoard({
-  jobs, accounts, videos, etalase, minGap, initialProject, initialDate, initialVideos = [], tips, banned, maxPerDay, selectedAccountId, provenTags, ytDefaults, ytLimited,
+  jobs, accounts, videos, etalase, minGap, initialProject, initialDate, initialVideos = [], tips, banned, maxPerDay, selectedAccountId, provenTags, ytDefaults, ytTemplates, ytLimited,
 }: {
-  ytDefaults: YouTubeUploadDefaults; // menu YouTube → Pengaturan upload
+  ytDefaults: YouTubeUploadDefaults; // general template (a channel without its own)
+  ytTemplates: Record<number, YouTubeUploadDefaults>; // each channel's own (Channel YouTube → Pengaturan upload)
   ytLimited: Record<number, number>; // channels capped by YouTube's daily upload limit → until (ms)
   tips: Record<number, AccountTips>; banned: { from: string; to: string }[]; maxPerDay: number;
   selectedAccountId: number | null; // ?akun=<id> (from the TikTok Shop dashboard), else the first logged-in one
@@ -214,7 +215,11 @@ export function JadwalBoard({
   const [ytTags, setYtTags] = useState("");
   const [ytVis, setYtVis] = useState<YouTubeUploadDefaults["visibility"]>("public");
   const [ytKids, setYtKids] = useState(false);
-  const [ytAi, setYtAi] = useState(true);
+  const [ytAi, setYtAi] = useState(false);
+  // the form shows the first picked channel's template; other picked channels use their own
+  const ytFirst = ytTargets[0];
+  const ytTemplate = (id: number) => ytTemplates[id] ?? ytDefaults;
+  const fill = (tpl: string) => (editorGroup ? tpl : tpl.replaceAll("{judul}", projects.find((p) => p[0] === projectId)?.[1] ?? "")).replaceAll("{produk}", own[0] ? shortName(own[0]) : "").trim();
 
   // project changed: default to all of its videos, its caption and its product
   useEffect(() => {
@@ -222,14 +227,14 @@ export function JadwalBoard({
       // keep what was picked in the gallery when it belongs to this project, else all of the project's videos
       // (Editor renders: none until picked)
       setPicked((cur) => (cur.length && cur.every((x) => own.some((v) => v.video === x)) ? cur : editorGroup ? [] : own.map((v) => v.video)));
-      const fill = (tpl: string) => (editorGroup ? tpl : tpl.replaceAll("{judul}", projects.find((p) => p[0] === projectId)?.[1] ?? "")).replaceAll("{produk}", own[0] ? shortName(own[0]) : "").trim();
-      setYtTitle(fill(ytDefaults.title).slice(0, 100));
-      setYtTags(ytDefaults.tags);
-      setYtVis(ytDefaults.visibility);
-      setYtKids(ytDefaults.madeForKids);
-      setYtAi(ytDefaults.aiContent);
+      const tpl = ytFirst ? ytTemplate(ytFirst.id) : ytDefaults;
+      setYtTitle(fill(tpl.title).slice(0, 100));
+      setYtTags(tpl.tags);
+      setYtVis(tpl.visibility);
+      setYtKids(tpl.madeForKids);
+      setYtAi(tpl.aiContent);
       if (!hasTt && !hasMeta) {
-        setCaption(fill(ytDefaults.description));
+        setCaption(fill(tpl.description));
         setProductId("");
         setAt((x) => x || nextSlot());
         return;
@@ -244,7 +249,7 @@ export function JadwalBoard({
     }, 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset when the project, the account or the platforms change
-  }, [projectId, accountId, hasTt, hasMeta]);
+  }, [projectId, accountId, hasTt, hasMeta, ytFirst?.id]);
 
   // live progress while something uploads
   const running = jobs.some((j) => j.status === "uploading");
@@ -267,10 +272,13 @@ export function JadwalBoard({
         // the same video(s), caption and time go to every picked account; a cart product only where that account's showcase has it
         for (const a of targets) {
           const isYt = a.platform === "youtube";
+          const other = isYt && a.id !== ytFirst?.id ? ytTemplate(a.id) : null; // another channel: its own template
           const linkable = !isYt && !!productId && etalase.some((e) => e.accountId === a.id && e.productId === productId && usable(e));
           await createUploadJobs({
-            accountId: a.id, items, caption, productId: linkable ? productId.trim() : null, productTitle: linkable ? productTitle.trim() || null : null, music, musicVolume, startAt, gapMinutes: gap,
-            ...(isYt ? { videoTitle: ytTitle, meta } : {}),
+            accountId: a.id, items, caption: other && !hasTt && !hasMeta ? fill(other.description) : caption, productId: linkable ? productId.trim() : null, productTitle: linkable ? productTitle.trim() || null : null, music, musicVolume, startAt, gapMinutes: gap,
+            ...(other
+              ? { videoTitle: fill(other.title).slice(0, editorGroup ? 200 : 100), meta: { tags: other.tags.split(",").map((t) => t.trim()).filter(Boolean), visibility: other.visibility, madeForKids: other.madeForKids, aiContent: other.aiContent } }
+              : isYt ? { videoTitle: ytTitle, meta } : {}),
           });
           done.push(accName(a));
         }
@@ -436,6 +444,7 @@ export function JadwalBoard({
                     <span className="ml-auto font-normal text-muted-foreground">{editorGroup ? "{judul} = judul tiap video" : `${ytTitle.length}/100`}</span>
                   </span>
                   <input className={field} maxLength={editorGroup ? 200 : 100} value={ytTitle} onChange={(e) => setYtTitle(e.target.value)} placeholder="Judul yang tampil di YouTube" />
+                  {ytTargets.length > 1 && <span className="mt-1 block text-[11px] text-muted-foreground">Untuk {accName(ytFirst)}. Channel YouTube lain memakai template upload masing-masing.</span>}
                 </label>
               )}
               <label className="flex flex-col lg:row-span-3">

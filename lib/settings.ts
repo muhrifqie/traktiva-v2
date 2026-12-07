@@ -45,7 +45,7 @@ export const YOUTUBE_UPLOAD_DEFAULTS: YouTubeUploadDefaults = {
   tags: "shorts",
   visibility: "public",
   madeForKids: false,
-  aiContent: true,
+  aiContent: false, // game & story content is not realistic synthetic media: no label unless the owner turns it on
 };
 /**
  * Pengaturan → Penulis AI: who writes (storyboard, voice-over, AI edits). "auto" = ChatGPT web when connected, else
@@ -57,7 +57,7 @@ export type WriterSettings = {
   cli?: { id: string; model?: string };
   api?: { preset: string; baseUrl: string; model: string; apiKey?: string /* secret */; apiKeyEnv?: string };
 };
-type Settings = { activeAccountId?: number | null /* social account shown in the sidebar */; myConcepts?: MyConcept[]; voice: VoiceSettings; editTemplates?: EditTemplate[]; chatgpt?: ChatgptSettings | null; writer?: WriterSettings; writing?: WritingRules; youtubeUpload?: Partial<YouTubeUploadDefaults>; youtubeEditor?: Partial<EditorSettings>; youtubeEditorPresets?: EditorPreset[] };
+type Settings = { activeAccountId?: number | null /* social account shown in the sidebar */; myConcepts?: MyConcept[]; voice: VoiceSettings; editTemplates?: EditTemplate[]; chatgpt?: ChatgptSettings | null; writer?: WriterSettings; writing?: WritingRules; youtubeUpload?: Partial<YouTubeUploadDefaults>; youtubeUploadByAccount?: Record<string, YouTubeUploadDefaults>; calendarSources?: Record<string, string>; youtubeEditor?: Partial<EditorSettings>; youtubeEditorPresets?: EditorPreset[] };
 const DEFAULTS: Settings = { voice: { provider: "flow" } };
 const FILE = path.join(/* turbopackIgnore: true */ DATA_DIR, "settings.json");
 
@@ -91,6 +91,11 @@ export function updateSettings(patch: Partial<Settings>) {
 }
 
 export const youtubeUploadDefaults = (): YouTubeUploadDefaults => ({ ...YOUTUBE_UPLOAD_DEFAULTS, ...getSettings().youtubeUpload });
+/** Does this channel have its own upload template (else it follows the general one)? */
+export const hasOwnYouTubeUpload = (accountId: number) => !!getSettings().youtubeUploadByAccount?.[accountId];
+/** The upload template of one channel: its own when saved, else the general one. */
+export const youtubeUploadFor = (accountId: number): YouTubeUploadDefaults => ({ ...youtubeUploadDefaults(), ...getSettings().youtubeUploadByAccount?.[accountId] });
+export const youtubeUploadTemplates = (accountIds: number[]) => Object.fromEntries(accountIds.map((id) => [id, youtubeUploadFor(id)])) as Record<number, YouTubeUploadDefaults>;
 /** YouTube → Editor configuration (size, layout, share, fit, fill), kept across refreshes, restarts and updates. */
 export const youtubeEditorSettings = (): EditorSettings => ({ ...EDITOR_DEFAULTS, ...getSettings().youtubeEditor });
 /** Named Editor styles the owner saved ("Reaction pojok", "Split 60:40 + musik"), applied with one click. */

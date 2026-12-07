@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle, ArrowLeft, CalendarClock, CalendarDays, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, CircleQuestionMark, Clock, Eye, Film, ListChecks,
-  LoaderCircle, PencilLine, Plus, Rows3, Search, Trash2, Upload, WandSparkles, X, type LucideIcon,
+  LoaderCircle, PencilLine, Play, Plus, Rows3, Search, Trash2, Upload, WandSparkles, X, type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Popover } from "@base-ui/react/popover";
@@ -16,7 +16,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { accountColor } from "@/lib/account-color";
 import { mediaUrl } from "@/lib/media-url";
 import type { YouTubeUploadDefaults } from "@/lib/settings";
-import { queuePlan, saveDrafts } from "./actions";
+import { deleteCalendarVideo, deleteUploads, queuePlan, saveDrafts, setChannelSource } from "./actions";
 
 // Kalender Upload: one planner for every account (TikTok, YouTube, Instagram, Facebook), filling the window like the
 // Editor: accounts · videos · calendar. Drag a video onto a day or hour: every picked account gets it there (or at its
@@ -26,7 +26,7 @@ import { queuePlan, saveDrafts } from "./actions";
 
 type Platform = "tiktok" | "instagram" | "facebook" | "youtube" | "shopee";
 type Account = { id: number; name: string; platform: Platform; avatar: string | null; active: boolean };
-type Video = { rel: string; title: string; group: "editor" | "proyek" };
+type Video = { rel: string; title: string; group: "editor" | "proyek"; source: string; order: string };
 export type CalJob = {
   id: number;
   scheduledAt: number;
@@ -44,7 +44,7 @@ export type CalJob = {
 };
 export type Draft = { id: string; rel: string; title: string; channelId: number; day: string; time: string };
 type View = "week" | "month" | "akun";
-type Saved = { drafts?: Draft[]; slots: string[]; picked: number[]; view: View };
+type Saved = { drafts?: Draft[]; slots: string[]; picked: number[]; view: View; plan?: PlanOpts };
 /** One thing on the calendar: a draft (editable) or an upload job (read-only). */
 type Item = { key: string; rel: string; title: string; channelId: number; day: string; time: string; draft?: Draft; job?: CalJob };
 type State = CalJob["status"] | "draft";
@@ -57,6 +57,28 @@ const MONTH = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" 
 const SHORT = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short" });
 const FULL = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const DEFAULT_SLOTS = ["10:00", "16:00", "19:00"];
+/** Susun otomatis: hour presets (WIB). "best" = each account's own best hours from its posts. */
+// hours = the picks for 1–2 videos a day; more are spread over window (06.00–13.00 WIB = 18.00–01.00 New York)
+const HOUR_PRESETS = {
+  abroad: { label: "Luar negeri (AS)", hours: ["07:00", "10:00"], window: ["06:00", "13:00"], hint: "19.00 & 22.00 New York · 16.00 & 19.00 Los Angeles" },
+  id: { label: "Indonesia", hours: ["12:00", "19:00"], window: ["10:00", "22:00"], hint: "Istirahat siang & malam, jam ramai penonton Indonesia" },
+  best: { label: "Jam terbaik tiap akun", hours: [] as string[], window: ["10:00", "22:00"], hint: "Dari jam postingan akun itu yang paling banyak ditonton" },
+};
+const MAX_PER_DAY = 20;
+/** Minutes between two posts of one account (= MIN_GAP_MIN of the upload runner). */
+const MIN_GAP = 20;
+const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+/** n hours a day: the preset's own picks while they last, else spread evenly over its window, at least MIN_GAP apart. */
+function spreadHours(picks: string[], window: string[], n: number) {
+  if (n <= picks.length) return picks.slice(0, n);
+  const [a, b] = window.map(toMin);
+  const gap = n > 1 ? Math.max(MIN_GAP, Math.floor((b - a) / (n - 1) / 5) * 5) : 0;
+  return Array.from({ length: n }, (_, k) => a + k * gap)
+    .filter((m) => m < 24 * 60)
+    .map((m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
+}
+type PlanOpts = { every: number; perDay: number; hours: keyof typeof HOUR_PRESETS; story: boolean };
+const PLAN_DAYS = 90; // how far ahead Susun otomatis may go
 const PLATFORMS: Platform[] = ["tiktok", "youtube", "instagram", "facebook"];
 const SITE: Record<Platform, string> = { tiktok: "TikTok", youtube: "YouTube", instagram: "Instagram", facebook: "Facebook", shopee: "Shopee" };
 const STATUS: Record<State, { label: string; icon: LucideIcon; cls: string; spin?: boolean; hint: string }> = {
@@ -74,6 +96,9 @@ const timeOf = (ms: number) => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 const dot = (t: string) => t.replace(":", ".");
+/** "07.00 & 10.00", or for many hours "06.00–12.20, tiap 20 menit". */
+const hourLabel = (h: string[]) =>
+  h.length <= 2 ? h.map(dot).join(" & ") : `${dot(h[0])}–${dot(h[h.length - 1])}, tiap ${toMin(h[1]) - toMin(h[0])} menit`;
 const uid = () => Math.random().toString(36).slice(2, 10);
 const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
 const monday = (d: Date) => addDays(d, -((d.getDay() + 6) % 7));
@@ -112,10 +137,12 @@ function StatusDot({ s, className = "size-3.5" }: { s: State; className?: string
 type Hover = { it: Item; x: number; y: number };
 const CARD_W = 272;
 
-export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDrafts, best }: { accounts: Account[]; videos: Video[]; jobs: CalJob[]; ytDefaults: YouTubeUploadDefaults; initialDrafts: Draft[]; best: Record<number, number[]> }) {
+export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, ytTemplates, initialDrafts, best, sources }: { accounts: Account[]; videos: Video[]; jobs: CalJob[]; ytDefaults: YouTubeUploadDefaults; ytTemplates: Record<number, YouTubeUploadDefaults>; initialDrafts: Draft[]; best: Record<number, number[]>; sources: Record<string, string> }) {
   const router = useRouter();
   const [queueOpen, setQueueOpen] = useState(false);
-  const [yt, setYt] = useState(ytDefaults); // YouTube: title / description / tags / visibility / audience / AI label
+  // YouTube: title / description / tags / visibility / audience / AI label, one template per channel
+  const [ytBy, setYtBy] = useState(ytTemplates);
+  const [ytPick, setYtPick] = useState<number | null>(null); // the channel whose template the dialog shows
   const [caption, setCaption] = useState("{judul}"); // TikTok / Instagram / Facebook
   const [ownCaption, setOwnCaption] = useState(true);
   const [queuing, startQueue] = useTransition();
@@ -134,8 +161,29 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
   const [focus, setFocus] = useState<number | null>(null); // account hovered in the left column: its uploads stand out
   const [guideOpen, setGuideOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
-  const [plan, setPlan] = useState({ start: "", days: 7, perDay: 1, hours: "best" as "best" | "slots", same: true });
+  const [planOpts, setPlanOpts] = useState<PlanOpts | null>(null); // null until the owner picks: smart defaults
+  // right-click on a video (list or calendar): play it, remove the draft or job, or the file itself
+  const [menu, setMenu] = useState<{ x: number; y: number; rel: string; title: string; item?: Item } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [menu]);
+  const openMenu = (rel: string, title: string, item?: Item) => (e: { preventDefault(): void; clientX: number; clientY: number }) => {
+    e.preventDefault();
+    setHover(null);
+    setMenu({ x: Math.min(e.clientX, window.innerWidth - 230), y: Math.min(e.clientY, window.innerHeight - 200), rel, title, item });
+  };
+  // which video source feeds which account (account id → source), kept in settings
+  const [pairs, setPairs] = useState(sources);
+  const pairOf = (source: string) => Number(Object.entries(pairs).find(([, s]) => s === source)?.[0]) || null;
+  const pair = (accountId: number, source: string | null) =>
+    setChannelSource(accountId, source).then(setPairs, (e) => toast.error(`Pasangan sumber gagal disimpan: ${e instanceof Error ? e.message : e}`));
   const loaded = useRef(false);
+  // the list the DB holds as far as this window knows: a window only saves what it changed, so a freshly opened or
+  // stale window never wipes drafts made in another one
+  const saved = useRef(JSON.stringify(initialDrafts));
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -150,6 +198,7 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
           if (s.drafts?.length && !initialDrafts.length) setDrafts(s.drafts.filter((d) => accounts.some((a) => a.id === d.channelId)));
           if (s.picked?.length) setPicked(s.picked.filter((id) => accounts.some((a) => a.id === id)));
           if (s.view) setView(s.view);
+          if (s.plan) setPlanOpts(s.plan);
         }
         if (!localStorage.getItem(GUIDE_KEY)) {
           setGuideOpen(true); // first visit: the guide explains the page once
@@ -163,13 +212,16 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
   useEffect(() => {
     if (!loaded.current) return;
     try {
-      localStorage.setItem(KEY, JSON.stringify({ slots, picked, view } satisfies Saved));
+      localStorage.setItem(KEY, JSON.stringify({ slots, picked, view, plan: planOpts ?? undefined } satisfies Saved));
       localStorage.removeItem(OLD_KEY);
     } catch {}
-  }, [slots, picked, view]);
+  }, [slots, picked, view, planOpts]);
   // drafts go to the DB shortly after every change
   useEffect(() => {
     if (!loaded.current) return;
+    const json = JSON.stringify(drafts);
+    if (json === saved.current) return;
+    saved.current = json;
     const t = setTimeout(() => void saveDrafts(drafts).catch((e) => toast.error(`Draf gagal disimpan: ${e instanceof Error ? e.message : e}`)), 500);
     return () => clearTimeout(t);
   }, [drafts]);
@@ -248,49 +300,86 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
     return { on, active: over === k, past };
   };
 
-  // ---- Susun otomatis: unplanned videos over the coming days, at each account's best hours (or the calendar's) ----
-  const openPlan = () => {
-    if (!picked.length) return toast.error("Pilih minimal satu akun di kolom kiri dulu.");
-    setPlan((p) => ({ ...p, start: p.start && p.start >= today ? p.start : today }));
-    setPlanOpen(true);
+  // ---- Susun otomatis: every unplanned video, each picked account its own source, previewed before it is applied ----
+  const opts: PlanOpts = planOpts ?? { every: 1, perDay: 2, hours: picked.some((id) => acc(id)?.platform === "youtube") ? "abroad" : "best", story: true };
+  const hoursFor = (id: number, preset: PlanOpts["hours"], n: number) => {
+    const p = HOUR_PRESETS[preset];
+    const picks = preset !== "best" ? p.hours : best[id]?.length ? [...best[id]].sort((a, b) => a - b).map((h) => `${pad(h)}:00`) : HOUR_PRESETS.id.hours;
+    return spreadHours(picks, p.window, n);
   };
-  const hoursFor = (id: number) => (plan.hours === "best" && best[id]?.length ? [...best[id]].sort((a, b) => a - b).map((h) => `${pad(h)}:00`) : sortedSlots);
-  const runPlan = () => {
-    const pool = videos.filter((v) => !onlyFree || !planned.has(v.rel)); // same rule as the video list
-    if (!pool.length) return toast.info("Semua video sudah punya jadwal. Matikan \"Hanya yang belum dijadwalkan\" kalau mau memakai ulang video.");
+  /** The drafts Susun otomatis would add (nothing is changed): used for the preview and for applying it. */
+  const buildPlan = (o: PlanOpts) => {
+    const free = videos.filter((v) => !planned.has(v.rel));
+    // each account takes only its own source; an account without one gets the source with the most free videos
+    // that no account uses yet, so two channels never post from the same Shorts channel
+    const own = { ...pairs };
+    const added: [number, string][] = [];
+    for (const id of picked) {
+      if (own[id]) continue;
+      const taken = new Set(Object.values(own));
+      const counts = new Map<string, number>();
+      for (const v of free) if (!taken.has(v.source)) counts.set(v.source, (counts.get(v.source) ?? 0) + 1);
+      const top = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (!top) continue;
+      own[id] = top;
+      added.push([id, top]);
+    }
+    // story order: the oldest original first, so Part 1 goes out before Part 2
+    const pools = new Map(picked.map((id) => [id, free.filter((v) => v.source === own[id]).sort((a, b) => (o.story ? a.order.localeCompare(b.order) : 0))]));
     const next = [...drafts];
-    let placed = 0;
-    const [y, m, d0] = plan.start.split("-").map(Number);
-    outer: for (let i = 0; i < plan.days; i++) {
-      const day = dayKey(new Date(y, m - 1, d0 + i));
-      for (let n = 0; n < plan.perDay; n++) {
-        const shared = plan.same ? pool.shift() : undefined;
-        if (plan.same && !shared) break outer;
-        for (const channelId of picked) {
-          const v = shared ?? pool.shift();
-          if (!v) break outer;
-          const hours = hoursFor(channelId);
-          const time = freeSlot(channelId, day, next, hours[n % hours.length], undefined, hours);
-          if (!time) continue;
-          next.push({ id: uid(), rel: v.rel, title: v.title, channelId, day, time });
-          placed++;
+    const onDay = (channelId: number, day: string) =>
+      next.filter((d) => d.channelId === channelId && d.day === day).length +
+      (items.get(day) ?? []).filter((x) => x.job && x.job.status !== "failed" && x.channelId === channelId).length;
+    const per = new Map<number, { count: number; from: string; to: string }>();
+    const left = () => [...pools.values()].some((l) => l.length);
+    for (let i = 0; i < PLAN_DAYS && left(); i += o.every) {
+      const date = new Date();
+      date.setDate(date.getDate() + i);
+      const day = dayKey(date);
+      for (const channelId of picked) {
+        const pool = pools.get(channelId)!;
+        for (const hour of hoursFor(channelId, o.hours, o.perDay)) {
+          if (!pool.length || onDay(channelId, day) >= o.perDay) break;
+          if (freeSlot(channelId, day, next, hour, undefined, [hour]) !== hour) continue; // taken, or already past today
+          const v = pool.shift()!;
+          next.push({ id: uid(), rel: v.rel, title: v.title, channelId, day, time: hour });
+          const c = per.get(channelId) ?? { count: 0, from: day, to: day };
+          per.set(channelId, { ...c, count: c.count + 1, to: day });
         }
       }
     }
-    setDrafts(next);
+    const rest = new Map([...pools].map(([id, l]) => [id, l.length])); // left over past PLAN_DAYS
+    return { next, own, added, per, rest, free: free.length, placed: next.length - drafts.length };
+  };
+  const openPlan = () => {
+    if (!picked.length) return toast.error("Pilih minimal satu akun di kolom kiri dulu.");
+    if (videos.every((v) => planned.has(v.rel))) return toast.info("Semua video sudah punya jadwal.");
+    setPlanOpen(true);
+  };
+  const applyPlan = () => {
+    const r = buildPlan(opts);
     setPlanOpen(false);
-    if (placed) toast.success(`${placed} draf disusun. Cek dulu, lalu tekan "Masukkan ke antrean".`);
-    else toast.warning("Tidak ada jam kosong di rentang itu. Tambah jam tayang atau pilih tanggal lain.");
+    if (!r.placed) return toast.warning("Tidak ada draf yang bisa disusun. Cek pasangan sumber di kolom Video.");
+    for (const [id, src] of r.added) void pair(id, src);
+    setDrafts(r.next);
+    // the hours used get their own row in the week view
+    setSlots((s) => [...new Set([...s, ...r.next.map((d) => d.time)])]);
+    toast.success(`${r.placed} draf disusun. Cek dulu, lalu tekan "Masukkan ke antrean".`);
   };
 
   // ---- drafts -> real upload jobs ----
   const draftPlatforms = new Set(drafts.map((d) => acc(d.channelId)?.platform));
   const hasYt = draftPlatforms.has("youtube");
+  const ytChannels = [...new Set(drafts.map((d) => d.channelId))].filter((id) => acc(id)?.platform === "youtube");
+  const ytFocus = ytPick !== null && ytChannels.includes(ytPick) ? ytPick : ytChannels[0];
+  const yt = (ytFocus !== undefined && ytBy[ytFocus]) || ytDefaults;
+  const setYt = (x: YouTubeUploadDefaults) => ytFocus !== undefined && setYtBy((m) => ({ ...m, [ytFocus]: x }));
+  const ytMissing = ytChannels.filter((id) => !(ytBy[id] ?? ytDefaults).title.trim());
   const hasOther = [...draftPlatforms].some((p) => p !== "youtube");
   const queue = () =>
     startQueue(async () => {
       try {
-        const r = await queuePlan({ yt, caption, ownCaption, drafts: drafts.map((d) => ({ id: d.id, rel: d.rel, channelId: d.channelId, at: atOf(d) })) });
+        const r = await queuePlan({ yt: Object.fromEntries(ytChannels.map((id) => [id, ytBy[id] ?? ytDefaults])), caption, ownCaption, drafts: drafts.map((d) => ({ id: d.id, rel: d.rel, channelId: d.channelId, at: atOf(d) })) });
         setDrafts((list) => list.filter((d) => !r.queued.includes(d.id)));
         if (r.queued.length) toast.success(`${r.queued.length} video masuk antrean upload. Aplikasi harus terbuka di jam tayangnya.`);
         if (r.failed.length) toast.error(`${r.failed.length} draf tetap di kalender: ${[...new Set(r.failed.map((f) => f.error))].join("; ")}`);
@@ -303,6 +392,7 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
 
   // ---- content list ----
   const planned = new Set([...drafts.map((d) => d.rel), ...jobs.filter((j) => j.status !== "cancelled" && j.status !== "failed").map((j) => j.video)]); // ponytail: cheap, no memo
+  const preview = planOpen ? buildPlan(opts) : null; // after `planned`, which it reads
   const shown = videos.filter((v) => (!q.trim() || v.title.toLowerCase().includes(q.trim().toLowerCase())) && (!onlyFree || !planned.has(v.rel)));
 
   // ---- the shown range ----
@@ -332,9 +422,30 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
     setHover({ it, x, y: Math.max(8, Math.min(r.top - 40, window.innerHeight - 560)) });
   };
   const play = (it: Item) => openLightbox([{ src: mediaUrl(it.rel), kind: "video", label: it.title }]);
+  const removeJob = async (job: CalJob) => {
+    setMenu(null);
+    if (!(await confirmDialog({ title: "Hapus jadwal ini?", description: "Video tidak jadi diunggah. File videonya tetap ada.", danger: true }))) return;
+    await deleteUploads([job.id]);
+    toast.success("Jadwal dihapus");
+    router.refresh();
+  };
+  const removeVideo = async (rel: string, title: string) => {
+    setMenu(null);
+    const using = drafts.filter((d) => d.rel === rel).length + jobs.filter((j) => j.video === rel && ["queued", "failed", "cancelled"].includes(j.status)).length;
+    const also = using ? ` ${using} draf/jadwal yang memakai video ini ikut dihapus.` : "";
+    if (!(await confirmDialog({ title: `Hapus "${title.slice(0, 60)}"?`, description: `File dipindah ke Recycle Bin, masih bisa dikembalikan dari sana.${also}`, danger: true }))) return;
+    try {
+      await deleteCalendarVideo(rel);
+      setDrafts((list) => list.filter((d) => d.rel !== rel));
+      toast.success("Video dipindah ke Recycle Bin");
+      router.refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   /** A planned video as a still: frame = account colour (dashed = draft), corner icon = status; click plays it. */
-  const card = (it: Item) => {
+  const card = (it: Item, big = false) => {
     const s = stateOf(it);
     const color = accountColor(it.channelId);
     const dim = focus !== null && it.channelId !== focus;
@@ -352,11 +463,12 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
         onMouseEnter={(e) => showCard(it, e.currentTarget)}
         onMouseLeave={() => setHover(null)}
         onClick={() => play(it)}
+        onContextMenu={openMenu(it.rel, it.title, it)}
         aria-label={`${it.title}, ${name(it.channelId)} ${dot(it.time)}, ${STATUS[s].label}`}
-        className={`group/still relative rounded transition-[transform,opacity] duration-150 hover:z-10 hover:scale-105 ${it.draft ? "cursor-grab outline-2 outline-offset-1 outline-dashed" : ""} ${s === "cancelled" ? "grayscale" : ""} ${dim ? "opacity-15" : ""}`}
+        className={`group/still relative rounded transition-[transform,opacity] duration-150 hover:z-10 hover:scale-105 ${big ? "aspect-[9/16] h-full max-w-full min-h-0 justify-self-center" : ""} ${it.draft ? "cursor-grab outline-2 outline-offset-1 outline-dashed" : ""} ${s === "cancelled" ? "grayscale" : ""} ${dim ? "opacity-15" : ""}`}
         style={it.draft ? { outlineColor: color } : { boxShadow: `0 0 0 1px var(--card), 0 0 0 3px ${color}` }}
       >
-        <Thumb rel={it.rel} className={`aspect-[9/16] w-full ${it.draft ? "opacity-75" : ""}`} />
+        <Thumb rel={it.rel} className={`${big ? "size-full" : "aspect-[9/16] w-full"} ${it.draft ? "opacity-75" : ""}`} />
         <StatusDot s={s} className="absolute -top-1 -left-1 size-3.5 ring-2 ring-card" />
         <span className="absolute bottom-0.5 left-0.5 grid size-3.5 place-items-center rounded bg-black/70"><PlatformIcon platform={acc(it.channelId)?.platform ?? "tiktok"} className="size-2.5" /></span>
         {it.draft && (
@@ -377,8 +489,18 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
     );
   };
   const stills = (list: Item[], min: number) => (
-    <div className="grid content-start gap-2 p-1" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${min}px, 1fr))` }}>{list.map(card)}</div>
+    <div className="grid content-start gap-2 p-1" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${min}px, 1fr))` }}>{list.map((it) => card(it))}</div>
   );
+  /** Week cells: the stills grow to the cell's height (9:16), two side by side; a crowded cell keeps the small grid. */
+  const fill = (list: Item[], min: number) => {
+    if (list.length > 4) return stills(list, min);
+    const cols = Math.min(list.length, 2);
+    return (
+      <div className="grid h-full gap-1.5 p-1.5" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${Math.ceil(list.length / cols)}, minmax(0, 1fr))` }}>
+        {list.map((it) => card(it, true))}
+      </div>
+    );
+  };
 
   // full window under the header, like the Editor: accounts · videos · calendar
   const shell = "fixed inset-x-0 top-[calc(var(--titlebar-height)+var(--header-height))] bottom-(--statusbar-height) z-40 flex flex-col bg-sidebar";
@@ -498,6 +620,16 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
             {hasYt && (
               <fieldset className="grid gap-2">
                 <legend className="mb-1 flex items-center gap-1.5 text-[13px] font-semibold"><PlatformIcon platform="youtube" className="size-3.5" /> YouTube</legend>
+                {ytChannels.length > 1 && (
+                  <div className="flex w-fit flex-wrap gap-0.5 rounded-lg bg-muted p-0.5 font-medium">
+                    {ytChannels.map((id) => (
+                      <button key={id} type="button" onClick={() => setYtPick(id)} aria-pressed={id === ytFocus} className={`flex h-7 items-center rounded-md px-2.5 ${id === ytFocus ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>
+                        {name(id)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <p className="text-[11px] text-muted-foreground">Terisi dari template upload {ytFocus !== undefined ? name(ytFocus) : "channel"}. Ubahan di sini hanya untuk draf channel ini.</p>
                 <label className="grid gap-1">
                   <span className="font-medium">Judul</span>
                   <input value={yt.title} onChange={(e) => setYt({ ...yt, title: e.target.value })} maxLength={200} className="h-8 rounded-md border bg-background px-2" />
@@ -530,7 +662,7 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
           </div>
           <DialogFooter>
             <button type="button" onClick={() => setQueueOpen(false)} disabled={queuing} className="h-8 rounded-lg border px-3 text-xs hover:bg-accent">Batal</button>
-            <button type="button" onClick={queue} disabled={queuing || (hasYt && !yt.title.trim())} className="flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+            <button type="button" onClick={queue} disabled={queuing || ytMissing.length > 0} className="flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
               <Upload className="size-3.5" /> {queuing ? "Memasukkan..." : "Masukkan ke antrean"}
             </button>
           </DialogFooter>
@@ -539,51 +671,82 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
 
       {/* ── dialog: Susun otomatis ──────────────────────────────────────────────────────────────── */}
       <Dialog open={planOpen} onOpenChange={setPlanOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><WandSparkles className="size-4 text-primary" /> Susun otomatis</DialogTitle>
-            <DialogDescription>Video yang belum punya jadwal dibagi ke {picked.length} akun terpilih. Hasilnya draf: cek dulu, baru masukkan ke antrean.</DialogDescription>
+            <DialogDescription>{preview?.free ?? 0} video belum terjadwal dibagi ke {picked.length} akun terpilih, tiap akun dari sumbernya sendiri. Hasilnya draf: cek dulu, baru masukkan ke antrean.</DialogDescription>
           </DialogHeader>
-          <div className="grid gap-3 text-xs">
-            <div className="grid grid-cols-3 gap-2">
+          <div className="grid gap-4 text-xs">
+            <div className="grid grid-cols-2 gap-2">
               <label className="grid gap-1">
-                <span className="font-medium">Mulai</span>
-                <input type="date" min={today} value={plan.start} onChange={(e) => setPlan({ ...plan, start: e.target.value })} className="h-8 rounded-md border bg-background px-2" />
-              </label>
-              <label className="grid gap-1">
-                <span className="font-medium">Selama</span>
-                <select value={plan.days} onChange={(e) => setPlan({ ...plan, days: Number(e.target.value) })} className="h-8 rounded-md border bg-background px-1.5">
-                  {[3, 7, 14, 30].map((n) => <option key={n} value={n}>{n} hari</option>)}
+                <span className="font-medium">Posting</span>
+                <select value={opts.every} onChange={(e) => setPlanOpts({ ...opts, every: Number(e.target.value) })} className="h-8 rounded-md border bg-background px-1.5">
+                  <option value={1}>Setiap hari</option>
+                  <option value={2}>2 hari sekali</option>
+                  <option value={3}>3 hari sekali</option>
                 </select>
               </label>
               <label className="grid gap-1">
-                <span className="font-medium">Per akun/hari</span>
-                <select value={plan.perDay} onChange={(e) => setPlan({ ...plan, perDay: Number(e.target.value) })} className="h-8 rounded-md border bg-background px-1.5">
-                  {[1, 2, 3].map((n) => <option key={n} value={n}>{n} video</option>)}
+                <span className="font-medium">Per akun di hari itu</span>
+                <select value={opts.perDay} onChange={(e) => setPlanOpts({ ...opts, perDay: Number(e.target.value) })} className="h-8 rounded-md border bg-background px-1.5">
+                  {Array.from({ length: MAX_PER_DAY }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n} video</option>)}
                 </select>
               </label>
             </div>
             <div className="grid gap-1.5">
               <span className="font-medium">Jam tayang</span>
-              {([["best", "Jam terbaik tiap akun", "Dari jam postingan akun itu yang paling banyak ditonton; akun baru memakai jam ramai umum."], ["slots", "Jam tayang kalender", sortedSlots.map(dot).join(" · ")]] as const).map(([v, label, hint]) => (
-                <label key={v} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2 ${plan.hours === v ? "border-primary bg-primary/5" : "hover:bg-accent/50"}`}>
-                  <input type="radio" checked={plan.hours === v} onChange={() => setPlan({ ...plan, hours: v })} className="mt-0.5 accent-primary" />
-                  <span><b className="font-medium">{label}</b><br /><span className="text-muted-foreground">{hint}</span></span>
+              {(Object.keys(HOUR_PRESETS) as PlanOpts["hours"][]).map((k) => (
+                <label key={k} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2 ${opts.hours === k ? "border-primary bg-primary/5" : "hover:bg-accent/50"}`}>
+                  <input type="radio" checked={opts.hours === k} onChange={() => setPlanOpts({ ...opts, hours: k })} className="mt-0.5 accent-primary" />
+                  <span>
+                    <b className="font-medium">{HOUR_PRESETS[k].label}</b>
+                    {k !== "best" && <span className="font-medium tabular-nums"> · {hourLabel(spreadHours(HOUR_PRESETS[k].hours, HOUR_PRESETS[k].window, opts.perDay))} WIB</span>}
+                    <br />
+                    <span className="text-muted-foreground">{HOUR_PRESETS[k].hint}</span>
+                  </span>
                 </label>
               ))}
             </div>
+            {opts.perDay > 3 && picked.some((id) => acc(id)?.platform === "youtube") && (
+              <p className="rounded-md bg-amber-500/10 px-2 py-1.5 text-amber-600 dark:text-amber-400">YouTube membatasi jumlah upload per hari (lebih rendah untuk channel yang belum verifikasi nomor HP). Kalau batasnya kena, sisa video ditahan 24 jam lalu diunggah otomatis.</p>
+            )}
             <label className="flex items-start gap-2">
-              <input type="checkbox" checked={plan.same} onChange={(e) => setPlan({ ...plan, same: e.target.checked })} className="mt-0.5 accent-primary" />
-              <span>Video yang sama untuk semua akun di hari itu<br /><span className="text-muted-foreground">Matikan supaya tiap akun dapat video berbeda (butuh lebih banyak video).</span></span>
+              <input type="checkbox" checked={opts.story} onChange={(e) => setPlanOpts({ ...opts, story: e.target.checked })} className="mt-0.5 accent-primary" />
+              <span>Urutkan seperti cerita<br /><span className="text-muted-foreground">Short yang lebih lama tayang duluan, jadi Part 1 sebelum Part 2.</span></span>
             </label>
-            <p className="rounded-md bg-muted px-2 py-1.5 text-muted-foreground">
-              Video {onlyFree ? "belum terjadwal" : "dipakai"}: <b className="text-foreground tabular-nums">{videos.filter((v) => !onlyFree || !planned.has(v.rel)).length}</b> · Perkiraan draf: <b className="text-foreground tabular-nums">{plan.days * plan.perDay * picked.length}</b>. TikTok: maksimal 3 video/hari per akun.
-            </p>
+            <div className="grid gap-1.5">
+              <span className="font-medium">Hasilnya</span>
+              {picked.map((id) => {
+                const a = acc(id);
+                const c = preview?.per.get(id);
+                return (
+                  <div key={id} className="flex items-center gap-2 rounded-md bg-muted px-2 py-1.5">
+                    {a && avatar(a, "size-5")}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{name(id)}</span>
+                      <span className="block truncate text-[11px] text-muted-foreground">{preview?.own[id] ? `dari ${preview.own[id]}` : "belum ada sumber tersisa"}</span>
+                    </span>
+                    <span className={`shrink-0 text-right tabular-nums ${c ? "" : "text-amber-600 dark:text-amber-400"}`}>
+                      {c ? (
+                        <>
+                          <b>{c.count}</b> video
+                          <br />
+                          <span className="text-[11px] text-muted-foreground">{c.from.slice(8)}/{c.from.slice(5, 7)} – {c.to.slice(8)}/{c.to.slice(5, 7)}</span>
+                          {!!preview?.rest.get(id) && <span className="block text-[11px] text-amber-600 dark:text-amber-400">+{preview.rest.get(id)} sisa, susun lagi nanti</span>}
+                        </>
+                      ) : (
+                        "tidak dapat video"
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
           <DialogFooter>
             <button type="button" onClick={() => setPlanOpen(false)} className="h-8 rounded-lg border px-3 text-xs hover:bg-accent">Batal</button>
-            <button type="button" onClick={runPlan} disabled={!plan.start} className="flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
-              <WandSparkles className="size-3.5" /> Susun
+            <button type="button" onClick={applyPlan} disabled={!preview?.placed} className="flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+              <WandSparkles className="size-3.5" /> Susun {preview?.placed ?? 0} draf
             </button>
           </DialogFooter>
         </DialogContent>
@@ -710,7 +873,7 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
         <section className="flex min-h-0 flex-col gap-2 border-r p-2.5">
           <div className="flex items-center justify-between px-0.5">
             <p className="flex items-center gap-1.5 text-[13px] font-semibold"><span className="grid size-4 place-items-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground">2</span> Video <span className="font-normal text-muted-foreground tabular-nums">{shown.length}</span></p>
-            <button type="button" onClick={openPlan} className="flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium hover:bg-accent" title="Bagi video yang belum terjadwal ke akun terpilih secara otomatis">
+            <button type="button" onClick={openPlan} className="flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium hover:bg-accent" title="Bagi video yang belum terjadwal ke akun terpilih">
               <WandSparkles className="size-3.5 text-primary" /> Susun otomatis
             </button>
           </div>
@@ -720,21 +883,45 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
           </label>
           <label className="flex items-center gap-1.5 px-0.5 text-xs text-muted-foreground"><input type="checkbox" checked={onlyFree} onChange={(e) => setOnlyFree(e.target.checked)} className="accent-primary" /> Hanya yang belum dijadwalkan</label>
           <div className="no-scrollbar -mx-1 grid min-h-0 flex-1 auto-rows-min grid-cols-2 gap-1.5 overflow-y-auto px-1 pb-1">
-            {shown.map((v) => (
-              <div
-                key={v.rel}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData("text/plain", JSON.stringify({ kind: "video", rel: v.rel, title: v.title }));
-                  e.dataTransfer.effectAllowed = "copy";
-                }}
-                className="group relative cursor-grab overflow-hidden rounded-lg border bg-black hover:ring-2 hover:ring-primary/60 active:cursor-grabbing"
-                title={`${v.title}\nSeret ke kalender`}
-              >
-                <Thumb rel={v.rel} className="aspect-[9/16] w-full" />
-                <span className="pointer-events-none absolute top-1 left-1 rounded bg-black/65 px-1 text-[9px] font-medium text-white">{v.group === "editor" ? "Editor" : "Proyek"}</span>
-                <span className="pointer-events-none absolute inset-x-0 bottom-0 line-clamp-2 bg-gradient-to-t from-black/90 to-transparent p-1 pt-5 text-[10px] leading-tight text-white">{v.title}</span>
-                {planned.has(v.rel) && <span className="pointer-events-none absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-primary text-primary-foreground" title="Sudah dijadwalkan"><CalendarClock className="size-3" /></span>}
+            {[...Map.groupBy(shown, (v) => v.source)].map(([source, list]) => (
+              <div key={source} className="contents">
+                <div className="col-span-2 flex items-center gap-1.5 px-0.5 pt-1.5 text-[11px]">
+                  <span className="truncate font-semibold">{source}</span>
+                  <span className="text-muted-foreground tabular-nums">{list.length}</span>
+                  <select
+                    aria-label={`Channel tujuan untuk ${source}`}
+                    title="Channel yang memakai video dari sumber ini (Susun otomatis)"
+                    value={pairOf(source) ?? ""}
+                    onChange={(e) => {
+                      const id = Number(e.target.value);
+                      const cur = pairOf(source);
+                      if (id) void pair(id, source);
+                      else if (cur) void pair(cur, null);
+                    }}
+                    className="ml-auto h-6 max-w-[60%] rounded-md border bg-background px-1 text-[11px]"
+                  >
+                    <option value="">Belum ke channel</option>
+                    {accounts.filter((a) => a.active).map((a) => <option key={a.id} value={a.id}>→ {a.name}</option>)}
+                  </select>
+                </div>
+                {list.map((v) => (
+                  <div
+                    key={v.rel}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData("text/plain", JSON.stringify({ kind: "video", rel: v.rel, title: v.title }));
+                      e.dataTransfer.effectAllowed = "copy";
+                    }}
+                    onContextMenu={openMenu(v.rel, v.title)}
+                    className="group relative cursor-grab overflow-hidden rounded-lg border bg-black hover:ring-2 hover:ring-primary/60 active:cursor-grabbing"
+                    title={`${v.title}\nSeret ke kalender`}
+                  >
+                    <Thumb rel={v.rel} className="aspect-[9/16] w-full" />
+                    <span className="pointer-events-none absolute top-1 left-1 rounded bg-black/65 px-1 text-[9px] font-medium text-white">{v.group === "editor" ? "Editor" : "Proyek"}</span>
+                    <span className="pointer-events-none absolute inset-x-0 bottom-0 line-clamp-2 bg-gradient-to-t from-black/90 to-transparent p-1 pt-5 text-[10px] leading-tight text-white">{v.title}</span>
+                    {planned.has(v.rel) && <span className="pointer-events-none absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-primary text-primary-foreground" title="Sudah dijadwalkan"><CalendarClock className="size-3" /></span>}
+                  </div>
+                ))}
               </div>
             ))}
             {!shown.length && (
@@ -887,7 +1074,7 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
                         const z = dropZone(k, undefined, a.id);
                         return (
                           <div key={k} {...z.on} className={`no-scrollbar min-h-0 overflow-y-auto border-b border-l transition-colors ${z.past ? "bg-muted/30" : ""} ${z.active ? "bg-primary/10 ring-2 ring-primary/50 ring-inset" : ""}`}>
-                            {here.length ? stills(here, 26) : !z.past && <p className="grid h-full place-items-center text-[10px] text-muted-foreground/30">+</p>}
+                            {here.length ? fill(here, 26) : !z.past && <p className="grid h-full place-items-center text-[10px] text-muted-foreground/30">+</p>}
                           </div>
                         );
                       })}
@@ -902,7 +1089,7 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
                         const z = dropZone(k, slot === "lain" ? undefined : slot);
                         return (
                           <div key={k} {...z.on} className={`no-scrollbar min-h-0 overflow-y-auto border-b border-l transition-colors ${z.past ? "bg-muted/30" : ""} ${z.active ? "bg-primary/10 ring-2 ring-primary/50 ring-inset" : ""}`}>
-                            {here.length ? stills(here, 30) : !z.past && slot !== "lain" && <p className="grid h-full place-items-center text-[10px] text-muted-foreground/40">Tarik ke sini</p>}
+                            {here.length ? fill(here, 30) : !z.past && slot !== "lain" && <p className="grid h-full place-items-center text-[10px] text-muted-foreground/40">Tarik ke sini</p>}
                           </div>
                         );
                       })}
@@ -914,6 +1101,27 @@ export function JadwalCalendar({ accounts, videos, jobs, ytDefaults, initialDraf
       </div>
 
       {hover && <Preview key={hover.it.key} h={hover} account={acc(hover.it.channelId)} />}
+      {menu && (
+        <>
+          <div className="fixed inset-0 z-[60]" onClick={() => setMenu(null)} onContextMenu={(e) => (e.preventDefault(), setMenu(null))} />
+          <div role="menu" className="fixed z-[61] w-56 rounded-xl border bg-popover p-1 text-xs text-popover-foreground shadow-xl" style={{ left: menu.x, top: menu.y }}>
+            <p className="truncate px-2.5 pt-1.5 pb-1 text-[11px] text-muted-foreground">{menu.title}</p>
+            <button role="menuitem" type="button" onClick={() => (setMenu(null), openLightbox([{ src: mediaUrl(menu.rel), kind: "video", label: menu.title }]))} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left hover:bg-accent"><Play className="size-3.5 text-amber-500" /> Putar</button>
+            {menu.item?.draft && (
+              <button role="menuitem" type="button" onClick={() => (setMenu(null), setDrafts((list) => list.filter((d) => d.id !== menu.item!.draft!.id)))} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left hover:bg-accent"><X className="size-3.5" /> Hapus draf</button>
+            )}
+            {menu.item?.job && ["queued", "failed", "cancelled"].includes(menu.item.job.status) && (
+              <button role="menuitem" type="button" onClick={() => void removeJob(menu.item!.job!)} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left hover:bg-accent"><X className="size-3.5" /> Hapus jadwal</button>
+            )}
+            {menu.rel.startsWith("YouTube Editor/") && (
+              <>
+                <div className="my-1 h-px bg-border" />
+                <button role="menuitem" type="button" onClick={() => void removeVideo(menu.rel, menu.title)} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-destructive hover:bg-destructive/10"><Trash2 className="size-3.5" /> Hapus video</button>
+              </>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { updateSettings } from "@/lib/settings";
+import { getSettings, updateSettings } from "@/lib/settings";
 
 const Defaults = z.object({
   title: z.string().max(100),
@@ -13,9 +13,26 @@ const Defaults = z.object({
   aiContent: z.boolean(),
 });
 
-/** Save the YouTube upload templates (settings.json: survives refresh, restart and updates). */
-export async function saveYouTubeUploadDefaults(input: z.input<typeof Defaults>) {
-  updateSettings({ youtubeUpload: Defaults.parse(input) });
+const Channel = z.number().int().positive();
+
+const refresh = () => {
   revalidatePath("/youtube");
+  revalidatePath("/youtube-channel");
   revalidatePath("/jadwal");
+};
+
+/** Save one channel's upload template (settings.json: survives refresh, restart and updates). */
+export async function saveYouTubeUploadDefaults(input: z.input<typeof Defaults>, accountId: number) {
+  const id = Channel.parse(accountId);
+  updateSettings({ youtubeUploadByAccount: { ...getSettings().youtubeUploadByAccount, [id]: Defaults.parse(input) } });
+  refresh();
+}
+
+/** The channel goes back to the general template. */
+export async function resetYouTubeUploadFor(accountId: number) {
+  const id = Channel.parse(accountId);
+  const rest = { ...getSettings().youtubeUploadByAccount };
+  delete rest[id];
+  updateSettings({ youtubeUploadByAccount: rest });
+  refresh();
 }

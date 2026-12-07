@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "dev:electron": "concurrently -k -n next,electron \"next dev\" \"electron .\"",
-    "dev:electron:license": "concurrently -k -n next,electron \"next dev\" \"electron . --license\"",
+    "dev:electron:license": "concurrently -k --restart-tries -1 --restart-after 5000 -n next,electron \"next dev\" \"electron . --license\"",
     "build": "next build && node -e \"const fs=require('fs');fs.rmSync('.next/standalone/data',{recursive:true,force:true});fs.cpSync('.next/static','.next/standalone/.next/static',{recursive:true});fs.cpSync('public','.next/standalone/public',{recursive:true});fs.cpSync('drizzle','.next/standalone/drizzle',{recursive:true})\"",
     "start": "node .next/standalone/server.js",
     "dist": "npm run build && electron-builder --win --x64",

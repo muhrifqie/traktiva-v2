@@ -12,6 +12,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export type YouTubeIdentity = { username: string; channelId: string | null; name: string | null; avatar: string | null; email: string | null };
 
+/**
+ * Account fields to keep from a fresh identity (handle, name, photo). Only for the same channel: a slow Studio redirect
+ * gives no id, and a profile switched to another channel (brand account) must not move the row (uploads would land
+ * on the wrong channel).
+ */
+export function identityFields(knownId: string | null, who: YouTubeIdentity | null) {
+  const known = knownId?.startsWith("UC") ? knownId : null;
+  if (!who?.channelId?.startsWith("UC") || (known && who.channelId !== known)) return {};
+  return { username: who.username, externalId: who.channelId, displayName: who.name, ...(who.avatar ? { avatarUrl: who.avatar } : {}) };
+}
+
 /** Signed in on youtube.com itself (LOGIN_INFO is set only after the Google → YouTube hand-off). */
 async function hasSession(ctx: BrowserContext) {
   const names = new Set((await ctx.cookies("https://www.youtube.com")).filter((c) => c.value).map((c) => c.name));
@@ -22,7 +33,7 @@ async function hasSession(ctx: BrowserContext) {
 const text = (t: any): string | null => t?.simpleText ?? t?.runs?.map((r: { text: string }) => r.text).join("") ?? null;
 
 /** Which channel is this profile on? YouTube's account switcher (cookies only), the Google email as fallback. */
-async function identify(ctx: BrowserContext): Promise<YouTubeIdentity | null> {
+export async function identify(ctx: BrowserContext): Promise<YouTubeIdentity | null> {
   let email: string | null = null;
   try {
     const res = await ctx.request.post("https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard", { data: "", timeout: 10_000 });

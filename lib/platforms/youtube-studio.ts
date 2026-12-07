@@ -1,5 +1,6 @@
 import "server-only";
 import { withProfile } from "@/lib/browser/chrome";
+import { identify, type YouTubeIdentity } from "@/lib/platforms/youtube";
 
 // YouTube Studio sync (read-only): Studio's own web API, called from inside a Studio page so it carries the
 // page's auth headers. One sync = 4 page loads + 1 request per 50 videos: run it on demand or every few hours.
@@ -39,6 +40,7 @@ export type StudioSync = {
   monetization: Monetization | null;
   videos: StudioVideo[];
   insight: { overview: InsightCard[]; shorts: InsightCard[] };
+  who: YouTubeIdentity | null; // the channel's current handle, name and photo
 };
 
 /** Insight + monetization + video types of one channel, kept as JSON in shop_cache (key YT_CACHE). */
@@ -166,8 +168,11 @@ export async function syncStudio(sessionKey: string, channelId: string, onProgre
     const ch = m.got.map((g) => g.body?.channels?.[0]).find(Boolean);
     await m.page.close();
     const em = ch?.monetizationStatusData ? JSON.stringify(ch) : "";
+    onProgress?.("Profil channel", videos.length);
+    const who = await identify(ctx).catch(() => null);
     const pick = (re: RegExp) => n(em.match(re)?.[1]);
     return {
+      who,
       channel: { subscribers: n(ch?.metric?.subscriberCount), views: n(ch?.metric?.totalVideoViewCount), videos: n(ch?.metric?.videoCount) || videos.length },
       monetization: em
         ? {

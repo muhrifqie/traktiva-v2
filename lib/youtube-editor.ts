@@ -1,6 +1,7 @@
 import "server-only";
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import ffmpegPath from "ffmpeg-static";
@@ -144,9 +145,10 @@ export function layoutFilter(o: EditorSettings) {
     if (mode === "cover") return `${src(i)}${cover},setsar=1,fps=30[${tag}]`;
     // whole video on a plain color
     if (o.fill !== "blur") return `${src(i)}scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=${o.fill},setsar=1,fps=30[${tag}]`;
-    // whole video on a blurred, cropped copy of itself
+    // whole video on a blurred, cropped copy of itself; blurred at a quarter size (same look, ~16x less work)
+    const [qw, qh] = [even(w / 4), even(h / 4)];
     return (
-      `${src(i)}split[${tag}bg][${tag}fg];[${tag}bg]${cover},boxblur=20:2[${tag}b];` +
+      `${src(i)}split[${tag}bg][${tag}fg];[${tag}bg]scale=${qw}:${qh}:force_original_aspect_ratio=increase,crop=${qw}:${qh},boxblur=5:2,scale=${w}:${h}[${tag}b];` +
       `[${tag}fg]scale=${w}:${h}:force_original_aspect_ratio=decrease[${tag}f];` +
       `[${tag}b][${tag}f]overlay=(main_w-overlay_w)/2:(main_h-overlay_h)/2,setsar=1,fps=30[${tag}]`
     );
@@ -342,12 +344,26 @@ export type EditorJob = {
   startedAt: number;
   request: RenderRequest; // kept for "Ulangi yang gagal"
 };
-const g = globalThis as { __ytEditor?: EditorJob; __ytEditorProc?: ReturnType<typeof spawn> };
+const g = globalThis as { __ytEditor?: EditorJob; __ytEditorProcs?: Set<ReturnType<typeof spawn>>; __nvenc?: Promise<boolean> };
 export const editorJob = () => g.__ytEditor ?? null;
+const procs = () => (g.__ytEditorProcs ??= new Set());
+
+const CPU_ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"];
+/** NVIDIA's hardware encoder at a quality close to x264 crf 20: frees the CPU for the filters. */
+const GPU_ENCODE = ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "21", "-b:v", "0"];
+/** Can this PC encode on an NVIDIA GPU? Tried once with a tiny test clip. */
+const hasNvenc = () =>
+  (g.__nvenc ??= new Promise<boolean>((resolve) => {
+    const p = spawn(ffmpegPath!, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=256x256:d=0.2", ...GPU_ENCODE, "-f", "null", "-"], { windowsHide: true });
+    p.on("close", (code) => resolve(code === 0));
+    p.on("error", () => resolve(false));
+  }));
+/** Videos rendered at the same time: one ffmpeg leaves most of a many-core CPU idle. */
+const lanes = () => Math.max(1, Math.min(3, Math.floor(os.cpus().length / 8)));
 
 /** Render one video; `cursor` = where the overlay should start in "bersambung" mode; `onPct` gets 0–100 while
  *  ffmpeg works. Returns the overlay span used. */
-async function renderOne(original: string, gameplay: string, o: EditorSettings, out: string, title: string, music: string | null, cursor = 0, onPct?: (p: number) => void) {
+async function renderOne(original: string, gameplay: string, o: EditorSettings, out: string, title: string, music: string | null, cursor = 0, onPct?: (p: number) => void, gpu = false) {
   const [a, b] = await Promise.all([probe(original), probe(gameplay)]);
   const start = Math.max(0, Math.min(o.trimStart, a.len - 1));
   const len = Math.max(1, Math.min(a.len - start, o.maxLen > 0 ? o.maxLen : Infinity));
@@ -364,7 +380,7 @@ async function renderOne(original: string, gameplay: string, o: EditorSettings, 
     ...musicInput(music),
     "-filter_complex", sound ? `${video};${sound}` : video,
     "-map", "[v]", ...(sound ? ["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"] : ["-an"]),
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+    ...(gpu ? GPU_ENCODE : CPU_ENCODE), "-pix_fmt", "yuv420p",
     ...(len ? ["-t", len.toFixed(2)] : []),
     // tidy metadata: the video's own title and creation time, without ffmpeg's encoder and handler tags
     "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
@@ -375,7 +391,8 @@ async function renderOne(original: string, gameplay: string, o: EditorSettings, 
   ];
   await new Promise<void>((resolve, reject) => {
     const p = spawn(ffmpegPath!, args, { windowsHide: true });
-    g.__ytEditorProc = p;
+    procs().add(p);
+    p.on("close", () => procs().delete(p));
     let err = "";
     p.stderr.on("data", (c: Buffer) => (err += c.toString()));
     // -progress: "out_time_us=…" lines → share of the output written
@@ -421,31 +438,43 @@ export async function startRender(c: RenderRequest) {
   const abs = (rel: string) => path.resolve(MEDIA_DIR, rel);
   const draw = deck(pool);
   const cursors = new Map<string, number>(); // "bersambung": where each overlay clip stopped
-  void (async () => {
-    for (const [i, rel] of c.originals.entries()) {
-      if (job.cancelled) break;
-      const name = pretty(path.basename(rel));
-      job.current = name;
-      const item = job.items[i];
-      item.status = "run";
-      const t0 = Date.now();
-      const own = c.overrides?.[rel];
-      const game = own?.game && fs.existsSync(abs(own.game)) ? own.game : c.random ? draw() : pool[i % pool.length];
-      const stamp = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 19).replace(/[-:T]/g, ""); // WIB wall clock
-      const out = path.join(OUT(), `${stamp} ${name.replace(/[<>:"/\\|?*]+/g, "").slice(0, 60)}.mp4`);
-      try {
-        const settings = withOverride(c.settings, own);
-        cursors.set(game, await renderOne(abs(rel), abs(game), settings, out, name, await resolveMusic(c.settings.music), cursors.get(game) ?? 0, (p) => (item.pct = p)));
-        job.done.push({ name, rel: toRel(out) });
-        markRendered(rel, toRel(out));
-        Object.assign(item, { status: "done", pct: 100, out: toRel(out), secs: Math.round((Date.now() - t0) / 1000) });
-      } catch (e) {
-        const msg = e instanceof Error ? e.message.slice(0, 160) : String(e);
-        if (!job.cancelled) job.failed.push(`${name}: ${msg}`);
-        Object.assign(item, job.cancelled ? { status: "wait", pct: 0 } : { status: "fail", error: msg });
-        fs.rmSync(out, { force: true });
-      }
+  // "bersambung" continues each overlay clip where the previous video stopped: that needs the videos in order
+  const parallel = c.settings.gameStart === -2 ? 1 : lanes();
+  let next = 0;
+  const renderAt = async (i: number, gpu: boolean) => {
+    const rel = c.originals[i];
+    const name = pretty(path.basename(rel));
+    job.current = name;
+    const item = job.items[i];
+    item.status = "run";
+    const t0 = Date.now();
+    const own = c.overrides?.[rel];
+    const game = own?.game && fs.existsSync(abs(own.game)) ? own.game : c.random ? draw() : pool[i % pool.length];
+    const stamp = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 19).replace(/[-:T]/g, ""); // WIB wall clock
+    const out = path.join(OUT(), `${stamp} ${name.replace(/[<>:"/\\|?*]+/g, "").slice(0, 60)}.mp4`);
+    try {
+      const settings = withOverride(c.settings, own);
+      const music = await resolveMusic(c.settings.music);
+      const one = (onGpu: boolean) => renderOne(abs(rel), abs(game), settings, out, name, music, cursors.get(game) ?? 0, (p) => (item.pct = p), onGpu);
+      // the GPU encoder can still refuse one video (driver, sessions in use): that video falls back to the CPU
+      cursors.set(game, await one(gpu).catch((e) => (gpu && !job.cancelled ? one(false) : Promise.reject(e))));
+      job.done.push({ name, rel: toRel(out) });
+      markRendered(rel, toRel(out));
+      Object.assign(item, { status: "done", pct: 100, out: toRel(out), secs: Math.round((Date.now() - t0) / 1000) });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message.slice(0, 160) : String(e);
+      if (!job.cancelled) job.failed.push(`${name}: ${msg}`);
+      Object.assign(item, job.cancelled ? { status: "wait", pct: 0 } : { status: "fail", error: msg });
+      fs.rmSync(out, { force: true });
     }
+  };
+  void (async () => {
+    const gpu = await hasNvenc();
+    await Promise.all(
+      Array.from({ length: parallel }, async () => {
+        for (let i = next++; i < c.originals.length && !job.cancelled; i = next++) await renderAt(i, gpu);
+      }),
+    );
     job.current = null;
     job.running = false;
   })();
@@ -455,5 +484,5 @@ export async function startRender(c: RenderRequest) {
 export function cancelRender() {
   if (!g.__ytEditor?.running) return;
   g.__ytEditor.cancelled = true;
-  g.__ytEditorProc?.kill();
+  for (const p of procs()) p.kill();
 }

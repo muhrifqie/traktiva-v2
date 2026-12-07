@@ -6,6 +6,7 @@ import { z } from "zod";
 import { isProfileKey } from "@/lib/browser/chrome";
 import { db } from "@/lib/db";
 import { accountPosts, accounts, accountStats } from "@/lib/db/schema";
+import { identityFields } from "@/lib/platforms/youtube";
 import { syncStudio, YT_CACHE, type StudioSync, type YouTubeCache } from "@/lib/platforms/youtube-studio";
 import { setShopCache } from "@/lib/showcase";
 import { reportSync } from "@/lib/sync-progress";
@@ -39,7 +40,7 @@ async function runSync(id: number) {
     throw e;
   }
   const now = new Date();
-  await db.update(accounts).set({ status: "active", lastCheckAt: now }).where(eq(accounts.id, a.id));
+  await db.update(accounts).set({ status: "active", lastCheckAt: now, ...identityFields(a.externalId, r.who) }).where(eq(accounts.id, a.id));
   await db.insert(accountStats).values({
     accountId: a.id,
     followers: r.channel.subscribers,

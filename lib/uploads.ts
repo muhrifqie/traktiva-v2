@@ -163,7 +163,7 @@ async function runYouTubeJob(job: typeof uploadJobs.$inferSelect, acc: Acc, dryR
         tags: m.tags ?? [],
         visibility: m.visibility ?? "public",
         madeForKids: !!m.madeForKids,
-        aiContent: m.aiContent ?? true,
+        aiContent: m.aiContent ?? false,
         dryRun,
         visible: process.env.TRAKTIVA_UPLOAD_HEADLESS !== "1", // Studio misbehaves headless: a visible window, like TikTok
       },

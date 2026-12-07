@@ -10,7 +10,8 @@ import { resolveMedia } from "@/lib/media";
 import { projectName } from "@/lib/presets";
 import { kickUploads, runJobNow } from "@/lib/uploads";
 import { renderedClips } from "@/lib/clipping/projects";
-import { allResults, cleanTitle, resultTitle } from "@/lib/youtube-editor";
+import { getSettings, updateSettings } from "@/lib/settings";
+import { allResults, cleanTitle, deleteEditorFile, listRendered, resultTitle } from "@/lib/youtube-editor";
 
 /** Pseudo project id of the YouTube Editor renders in the scheduling form (stored as no project). */
 const EDITOR = 0;
@@ -21,7 +22,12 @@ const refresh = () => revalidatePath("/jadwal");
 /** Opening line of a one-take voice-over (what the hook stats group by). */
 const firstLine = (t?: string | null) => (t ?? "").trim().match(/^.+?[.!?](?:\s|$)/)?.[0]?.trim() ?? (t ?? "").split(/\s+/).slice(0, 10).join(" ");
 
-export type Uploadable = { projectId: number; title: string; video: string; label: string; hook: string | null; caption: string; productId: string | null; productTitle: string; judul?: string };
+// source = where the video comes from: the downloaded Shorts channel of an Editor render ("@handle"), else its kind
+export type Uploadable = { projectId: number; title: string; video: string; label: string; hook: string | null; caption: string; productId: string | null; productTitle: string; judul?: string; source: string; order?: string };
+
+const SOURCE_PROJECT = "Proyek Video";
+const SOURCE_CLIPPING = "Clipping";
+const SOURCE_EDITOR_OTHER = "Editor (lainnya)";
 
 /** Every exported video ready to post: final.mp4 plus hook variants (final-A.mp4 …) of each project. */
 export async function listUploadable(): Promise<Uploadable[]> {
@@ -30,7 +36,7 @@ export async function listUploadable(): Promise<Uploadable[]> {
   for (const p of rows) {
     const files = await fs.readdir(resolveMedia(p.folder)).catch(() => [] as string[]);
     const productId = p.folder.match(/kalo-(\d{10,22})/)?.[1] ?? null; // projects made from KaloData carry the TikTok product id
-    const base = { projectId: p.id, title: projectName(p), caption: p.caption ?? "", productId, productTitle: p.product.name.split(/[|/,]/)[0].trim().slice(0, 30) };
+    const base = { projectId: p.id, title: projectName(p), caption: p.caption ?? "", productId, productTitle: p.product.name.split(/[|/,]/)[0].trim().slice(0, 30), source: SOURCE_PROJECT };
     // final.mp4 is the raw 720p join of the clips until the project is exported (1080p, captions burned in):
     // only offer it once exported, so nothing soft gets posted (TikTok drops 720p uploads to a blurry tier)
     const exported = !!p.edit?.exportedAt;
@@ -40,14 +46,18 @@ export async function listUploadable(): Promise<Uploadable[]> {
       out.push({ ...base, video: `${p.folder}/${f}`, label: variant ? `Varian ${variant}` : "Video utama", hook: variant ? side?.hook ?? null : firstLine(p.edit?.voices[0]?.text) || null });
     }
   }
-  // YouTube Editor renders: one group; each video brings its own Short title for "{judul}"
-  for (const r of allResults().slice(0, 100)) {
+  // YouTube Editor renders: each video brings its own Short title for "{judul}" and the Shorts channel it came from
+  const originalOf = new Map(Object.entries(listRendered()).map(([original, result]) => [result, original]));
+  for (const r of allResults().slice(0, 300)) {
     const judul = cleanTitle(resultTitle(r.rel)) || "Video";
-    out.push({ projectId: EDITOR, title: "Hasil YouTube Editor", video: r.rel, label: judul.slice(0, 40), hook: null, caption: "", productId: null, productTitle: "", judul });
+    const original = originalOf.get(r.rel);
+    const source = original?.match(/^YouTube Shorts\/([^/]+)\//)?.[1] ?? SOURCE_EDITOR_OTHER;
+    // story order: the original Short's file name starts with its upload date, so "Part One" sorts before "Part Two"
+    out.push({ projectId: EDITOR, title: "Hasil YouTube Editor", video: r.rel, label: judul.slice(0, 40), hook: null, caption: "", productId: null, productTitle: "", judul, source, order: original?.split("/").pop() });
   }
   // Clipping renders: one group; each clip brings its own title and caption
   for (const c of await renderedClips()) {
-    out.push({ projectId: EDITOR, title: `Clipping · ${c.projectTitle}`, video: c.video, label: c.title.slice(0, 40), hook: c.hook || null, caption: c.caption, productId: null, productTitle: "", judul: c.title });
+    out.push({ projectId: EDITOR, title: `Clipping · ${c.projectTitle}`, video: c.video, label: c.title.slice(0, 40), hook: c.hook || null, caption: c.caption, productId: null, productTitle: "", judul: c.title, source: SOURCE_CLIPPING });
   }
   return out;
 }
@@ -104,10 +114,11 @@ export async function createUploadJobs(input: z.input<typeof NewJobs>) {
 }
 
 const Plan = z.object({
-  drafts: z.array(z.object({ id: z.string().max(20), rel: z.string().min(3).max(400), channelId: Id, at: z.number().int() })).min(1).max(200),
+  drafts: z.array(z.object({ id: z.string().max(20), rel: z.string().min(3).max(400), channelId: Id, at: z.number().int() })).min(1).max(3000),
   caption: z.string().max(2200), // TikTok / Instagram / Facebook; may hold "{judul}"
   ownCaption: z.boolean(), // a project video's own caption wins over the template
-  yt: z.object({ title: z.string().trim().min(1).max(200), description: z.string().max(2200), tags: z.string().max(500), visibility: z.enum(["public", "unlisted", "private"]), madeForKids: z.boolean(), aiContent: z.boolean() }),
+  // YouTube template per channel id (each channel has its own)
+  yt: z.record(z.string(), z.object({ title: z.string().trim().min(1).max(200), description: z.string().max(2200), tags: z.string().max(500), visibility: z.enum(["public", "unlisted", "private"]), madeForKids: z.boolean(), aiContent: z.boolean() })),
 });
 
 /** Kalender drafts → real upload jobs, each on its own account at its own hour. The video's details (project, title for
@@ -116,7 +127,6 @@ export async function queuePlan(input: z.input<typeof Plan>) {
   const d = Plan.parse(input);
   const vids = new Map((await listUploadable()).map((v) => [v.video, v]));
   const accs = new Map((await db.select({ id: accounts.id, platform: accounts.platform }).from(accounts)).map((a) => [a.id, a.platform]));
-  const meta = { tags: d.yt.tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 30), visibility: d.yt.visibility, madeForKids: d.yt.madeForKids, aiContent: d.yt.aiContent };
   const soon = Date.now() + 5 * 60_000;
   const queued: string[] = [];
   const failed: { id: string; error: string }[] = [];
@@ -126,8 +136,20 @@ export async function queuePlan(input: z.input<typeof Plan>) {
       failed.push({ id: x.id, error: "jamnya sudah lewat" });
       continue;
     }
+    // the same video twice on one channel = a double post
+    const twice = await db.select({ id: uploadJobs.id }).from(uploadJobs)
+      .where(and(eq(uploadJobs.accountId, x.channelId), eq(uploadJobs.video, x.rel), inArray(uploadJobs.status, ["queued", "uploading", "done"]))).get();
+    if (twice) {
+      failed.push({ id: x.id, error: "video ini sudah dijadwalkan/terposting di channel ini" });
+      continue;
+    }
     const v = vids.get(x.rel);
     const yt = accs.get(x.channelId) === "youtube";
+    const tpl = d.yt[String(x.channelId)];
+    if (yt && !tpl) {
+      failed.push({ id: x.id, error: "judul YouTube channel ini belum diisi" });
+      continue;
+    }
     const judul = v?.judul ?? v?.title ?? "Video";
     // a cart product only where that account's showcase has it (same rule as the scheduling form)
     const product = !yt && v?.productId
@@ -137,13 +159,12 @@ export async function queuePlan(input: z.input<typeof Plan>) {
       await createUploadJobs({
         accountId: x.channelId,
         items: [{ projectId: v?.projectId ?? EDITOR, video: x.rel, label: (v?.label ?? judul).slice(0, 40), hook: v?.hook ?? null, judul }],
-        caption: yt ? d.yt.description : (d.ownCaption && v?.caption) || d.caption,
+        caption: tpl && yt ? tpl.description : (d.ownCaption && v?.caption) || d.caption,
         productId: product ? v!.productId : null,
         productTitle: product ? v!.productTitle.slice(0, 60) || null : null,
         startAt: x.at,
         gapMinutes: 20,
-        videoTitle: d.yt.title,
-        meta,
+        ...(tpl && yt ? { videoTitle: tpl.title, meta: { tags: tpl.tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 30), visibility: tpl.visibility, madeForKids: tpl.madeForKids, aiContent: tpl.aiContent } } : {}),
       });
       queued.push(x.id);
     } catch (e) {
@@ -156,9 +177,22 @@ export async function queuePlan(input: z.input<typeof Plan>) {
 
 const DraftRow = z.object({ id: z.string().min(1).max(20), rel: z.string().min(3).max(400), title: z.string().max(200), channelId: Id, day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), time: z.string().regex(/^\d{2}:\d{2}$/) });
 
+/**
+ * Kalender: which video source feeds which account (account id → source). One source per account and one account
+ * per source, so two channels never post from the same Shorts channel.
+ */
+export async function setChannelSource(accountId: number, source: string | null) {
+  const id = Id.parse(accountId);
+  const src = z.string().min(1).max(120).nullable().parse(source);
+  const next = Object.fromEntries(Object.entries(getSettings().calendarSources ?? {}).filter(([k, v]) => Number(k) !== id && v !== src));
+  if (src) next[id] = src;
+  updateSettings({ calendarSources: next });
+  return next;
+}
+
 /** The Kalender's drafts, saved whole after every change (so they survive another browser, a cleared cache, a restart). */
 export async function saveDrafts(list: z.input<typeof DraftRow>[]) {
-  const rows = z.array(DraftRow).max(1000).parse(list);
+  const rows = z.array(DraftRow).max(3000).parse(list);
   const known = new Set((await db.select({ id: accounts.id }).from(accounts)).map((a) => a.id));
   const keep = rows.filter((r) => known.has(r.channelId)).map((r) => ({ id: r.id, accountId: r.channelId, video: r.rel, title: r.title, day: r.day, time: r.time }));
   await db.transaction(async (tx) => {
@@ -180,6 +214,18 @@ export async function retryUpload(id: number) {
   await db.update(uploadJobs).set({ status: "queued", error: null, progress: null, scheduledAt: at, attempts: 0 }).where(eq(uploadJobs.id, job.id));
   refresh();
   kickUploads();
+}
+
+/**
+ * Kalender "Hapus video": an Editor render goes to the Recycle Bin, and the jobs that would post it and have not
+ * started (queued, failed, cancelled) go with it, so nothing fails later on a missing file.
+ */
+export async function deleteCalendarVideo(rel: string) {
+  const r = z.string().max(400).parse(rel);
+  if (!r.startsWith("YouTube Editor/")) throw new Error("Hanya hasil YouTube Editor yang bisa dihapus dari sini.");
+  await deleteEditorFile(r);
+  await db.delete(uploadJobs).where(and(eq(uploadJobs.video, r), inArray(uploadJobs.status, ["queued", "failed", "cancelled"])));
+  refresh();
 }
 
 export async function deleteUploads(ids: number[]) {

@@ -175,6 +175,11 @@ async function createWindow() {
   setupWindowControls(win);
   await waitFor(url);
   mainWin = win;
+  // dev: a crashed `next dev` is started again by the dev script; reload the page once the server answers again
+  if (!app.isPackaged)
+    win.webContents.on("did-fail-load", (_e, code, _desc, failed, isMain) => {
+      if (isMain && code !== -3) void waitFor(url, 600).then(() => !win.isDestroyed() && win.loadURL(failed)).catch(() => {});
+    });
   await win.loadURL(url);
   if (license.enabled() && license.configured()) license.startHeartbeat(lockApp);
   ipcMain.removeHandler("license:change");

@@ -143,11 +143,13 @@ export function pendingDownload(): PendingDownload | null {
 export const discardPendingDownload = clearPending;
 
 // Downloads run two at a time, one yt-dlp process each, kept on globalThis so dev hot-reloads and page polls see the
-// same job. (Measured on this network: two at a time were about a third faster than one after another, four no
-// faster: the line is full before two.) One process per video is also what lets the job see why a video failed and
-// stop itself when YouTube starts refusing.
+// same job. (Measured: two were a third faster than one, four no faster; ten at once got the network a "not a bot"
+// check within minutes.) Each lane waits a few random seconds between videos so the pace looks like a person's.
+// One process per video is also what lets the job see why a video failed and stop itself when YouTube refuses.
 // ponytail: single global job; a queue per channel if users need several channels at once.
 const WIDTH = 2;
+/** Random pause between two videos of one lane, in ms. */
+const pause = () => new Promise((r) => setTimeout(r, 3000 + Math.random() * 5000));
 /** YouTube asking the caller to prove it is not a bot, or refusing because there were too many requests. */
 const BLOCKED = /not a bot|too many requests|HTTP Error 429|rate.?limit|HTTP Error 403/i;
 /** Refusals in a row that mean the session is being refused, not the videos. */
@@ -251,6 +253,7 @@ export async function startDownload(c: { handle: string; ids: string[]; options:
     "--download-archive", archiveOf(dir, o.format),
     "-o", path.join(dir, "%(upload_date)s %(title).70B [%(id)s].%(ext)s"),
     "--no-overwrites", "--ignore-errors", "--no-warnings", "--newline",
+    "--sleep-requests", "1", // a second between the requests of one video
     "--progress", "--progress-template", "download:PROG %(info.id)s %(progress._percent_str)s",
     "--print", "before_dl:START %(id)s",
     "--print", "after_move:DONE %(id)s",
@@ -267,6 +270,8 @@ export async function startDownload(c: { handle: string; ids: string[]; options:
     while (!stop && !job.cancelled) {
       const id = ids[next++];
       if (!id) return;
+      if (next > WIDTH) await pause();
+      if (stop || job.cancelled) return;
       const { outcome, reason } = await fetchOne(bin, args, id, job);
       if (outcome === "done") {
         job.done.push(id);
