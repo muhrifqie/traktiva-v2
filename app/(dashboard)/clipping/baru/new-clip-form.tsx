@@ -4,29 +4,42 @@ import { useState, useSyncExternalStore, useTransition, type ClipboardEvent } fr
 import { useRouter } from "next/navigation";
 import { ArrowRight, Film, FolderOpen, Link2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { CLIP_COUNTS, CLIP_LENGTHS, CLIP_PLATFORMS, CLIP_PLATFORM_LABEL, DEFAULT_CLIP_OPTIONS, videoIdOf, type ClipOptions } from "@/lib/clipping/shared";
+import { CLIP_COUNTS, CLIP_LENGTHS, CLIP_PLATFORMS, CLIP_PLATFORM_LABEL, DEFAULT_CLIP_OPTIONS, videoIdOf, type ClipOptions, type ClipPreset } from "@/lib/clipping/shared";
 import { createClip } from "../actions";
 import { LinkPreview, type LinkMeta } from "./link-preview";
 
 const input = "h-10 w-full rounded-lg border bg-background px-3 text-[13px] outline-none focus:border-ring focus:ring-2 focus:ring-ring/20";
-const chip = "flex h-8 items-center rounded-lg border px-3 text-xs font-medium transition-colors";
-const chipOn = "border-primary/50 bg-primary/10 text-brand-light";
-const chipOff = "bg-background text-muted-foreground hover:text-foreground";
 
 const subscribe = () => () => {};
 /** The desktop app exposes a file picker; plain browsers get the path field only. */
 const useDesktop = () => useSyncExternalStore(subscribe, () => !!window.desktop?.pickVideoFile, () => false);
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+/** One setting: its name and a row of equal buttons, one of them on. */
+function Choice<T>({ label, value, options, onPick }: { label: string; value: T; options: { value: T; label: string }[]; onPick: (v: T) => void }) {
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       <span className="block text-xs font-medium text-muted-foreground">{label}</span>
-      {children}
+      <div role="radiogroup" aria-label={label} className="grid gap-1 rounded-lg bg-muted p-1" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
+        {options.map((o) => (
+          <button
+            key={o.label}
+            type="button"
+            role="radio"
+            aria-checked={value === o.value}
+            onClick={() => onPick(o.value)}
+            className={`h-8 truncate rounded-md px-2 text-xs font-medium transition-colors ${value === o.value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
 
-export function NewClipForm() {
+const SHORT: Record<string, string> = { instagram_reels: "Reels", youtube_shorts: "Shorts" };
+
+export function NewClipForm({ presets }: { presets: ClipPreset[] }) {
   const router = useRouter();
   const desktop = useDesktop();
   const [pending, start] = useTransition();
@@ -39,6 +52,9 @@ export function NewClipForm() {
   const [length, setLength] = useState<(typeof CLIP_LENGTHS)[number]>(CLIP_LENGTHS[1]);
   const [maxClips, setMaxClips] = useState<number>(DEFAULT_CLIP_OPTIONS.maxClips);
   const [language, setLanguage] = useState<ClipOptions["language"]>("auto");
+  const [preset, setPreset] = useState(""); // a saved look for every clip of the project ("" = the default one)
+  const [glossary, setGlossary] = useState("");
+  const [about, setAbout] = useState(""); // the link's description: context for the AI subtitle correction
 
   const fileTitle = path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") ?? "";
   const link = kind === "url" ? (videoIdOf(url) ? meta : null) : null; // only while the field holds a link
@@ -65,7 +81,16 @@ export function NewClipForm() {
         const { id } = await createClip({
           title: name,
           source: kind === "file" ? { kind, path } : { kind, url: url.trim() },
-          options: { platforms: [platform], maxClips, minSec: length.minSec, maxSec: length.maxSec, language },
+          options: {
+            platforms: [platform],
+            maxClips,
+            minSec: length.minSec,
+            maxSec: length.maxSec,
+            language,
+            style: presets.find((x) => x.id === preset)?.style,
+            glossary: glossary.trim() || undefined,
+            about: kind === "url" && about ? about.slice(0, 400) : undefined,
+          },
         });
         router.push(`/clipping/${id}`);
       } catch (e) {
@@ -74,105 +99,106 @@ export function NewClipForm() {
     });
   };
 
+  const step = (n: number, title: string) => (
+    <h2 className="flex items-center gap-2 text-sm font-semibold">
+      <span className="grid size-5 place-items-center rounded-full bg-primary/15 text-[11px] text-brand-light">{n}</span>
+      {title}
+    </h2>
+  );
+
   return (
-    <div className="grid flex-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <section className="flex h-full flex-col gap-3 rounded-xl border bg-card p-4">
-        <div role="group" aria-label="Sumber video" className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
-          {(
-            [
-              ["url", Link2, "Link YouTube"],
-              ["file", Film, "File di PC ini"],
-            ] as const
-          ).map(([id, Icon, label]) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={kind === id}
-              onClick={() => setKind(id)}
-              className={`flex h-8 items-center justify-center gap-1.5 rounded-md text-[13px] font-medium transition-colors ${kind === id ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
-            >
-              <Icon className="size-3.5" /> {label}
-            </button>
-          ))}
+    <form
+      className="w-full space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      <section className="space-y-3 rounded-xl border bg-card p-4">
+        <div className="flex flex-wrap items-center gap-3">
+          {step(1, "Video sumber")}
+          <div role="group" aria-label="Sumber video" className="ml-auto grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+            {(
+              [
+                ["url", Link2, "Link YouTube"],
+                ["file", Film, "File di PC ini"],
+              ] as const
+            ).map(([id, Icon, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={kind === id}
+                onClick={() => setKind(id)}
+                className={`flex h-7 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${kind === id ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                <Icon className="size-3.5" /> {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {kind === "url" ? (
           <label className="relative block">
             <Link2 className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input value={url} onChange={(e) => setUrl(e.target.value)} onPaste={catchLink} placeholder="https://www.youtube.com/watch?v=…" spellCheck={false} inputMode="url" className={`${input} pl-9`} />
+            <input value={url} onChange={(e) => setUrl(e.target.value)} onPaste={catchLink} placeholder="Tempel link YouTube: https://www.youtube.com/watch?v=…" spellCheck={false} inputMode="url" autoFocus className={`${input} pl-9`} />
           </label>
         ) : (
-          <div className="space-y-3">
-            <label className="relative block">
-              <Film className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-              <input value={path} onChange={(e) => setPath(e.target.value)} onPaste={catchLink} placeholder="D:\Video\podcast.mp4" spellCheck={false} className={`${input} pl-9 ${desktop ? "pr-28" : ""}`} />
-              {desktop ? (
-                <button type="button" onClick={() => void pick()} className="absolute top-1/2 right-1.5 flex h-7 -translate-y-1/2 items-center gap-1.5 rounded-md border bg-background px-2.5 text-xs font-medium hover:bg-accent">
-                  <FolderOpen className="size-3.5" /> Pilih video…
-                </button>
-              ) : null}
-            </label>
-            <div className="grid flex-1 place-items-center rounded-xl border border-dashed p-10 text-center">
-              <span className="space-y-1.5">
-                <Film className="mx-auto block size-7 text-muted-foreground" />
-                <span className="block text-sm font-medium">Pilih video dari PC ini</span>
-                <span className="block text-xs text-muted-foreground">MP4, WebM, MOV, MKV, atau AVI. File tidak disalin kalau ada di drive yang sama dengan folder video Traktiva.</span>
-              </span>
-            </div>
-          </div>
+          <label className="relative block">
+            <Film className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <input value={path} onChange={(e) => setPath(e.target.value)} onPaste={catchLink} placeholder="D:\Video\podcast.mp4" spellCheck={false} className={`${input} pl-9 ${desktop ? "pr-28" : ""}`} />
+            {desktop ? (
+              <button type="button" onClick={() => void pick()} className="absolute top-1/2 right-1.5 flex h-7 -translate-y-1/2 items-center gap-1.5 rounded-md border bg-background px-2.5 text-xs font-medium hover:bg-accent">
+                <FolderOpen className="size-3.5" /> Pilih video…
+              </button>
+            ) : null}
+          </label>
         )}
-        {kind === "url" ? <LinkPreview url={url} minSec={length.minSec} maxClips={maxClips} onMeta={setMeta} onLanguage={(code) => code === "id" && setLanguage("id")} /> : null}
+        {kind === "url" ? (
+          <LinkPreview url={url} minSec={length.minSec} maxClips={maxClips} onMeta={setMeta} onLanguage={(code) => code === "id" && setLanguage("id")} onAbout={setAbout} />
+        ) : (
+          <p className="text-xs text-muted-foreground">MP4, WebM, MOV, MKV, atau AVI. File tidak disalin kalau ada di drive yang sama dengan folder video Traktiva.</p>
+        )}
       </section>
 
-      <section className="flex h-full flex-col gap-5 rounded-xl border bg-card p-4">
-        <h2 className="text-sm font-semibold">Pengaturan clip</h2>
-        <div className="space-y-5">
-          <Field label="Diposting ke">
-            <div className="flex flex-wrap gap-1.5">
-              {CLIP_PLATFORMS.map((id) => (
-                <button key={id} type="button" aria-pressed={platform === id} onClick={() => setPlatform(id)} className={`${chip} ${platform === id ? chipOn : chipOff}`}>
-                  {CLIP_PLATFORM_LABEL[id]}
-                </button>
-              ))}
-            </div>
-          </Field>
-          <Field label="Panjang clip">
-            <div className="flex flex-wrap gap-1.5">
-              {CLIP_LENGTHS.map((l) => (
-                <button key={l.label} type="button" aria-pressed={length === l} onClick={() => setLength(l)} className={`${chip} ${length === l ? chipOn : chipOff}`}>
-                  {l.label}
-                </button>
-              ))}
-            </div>
-          </Field>
-          <Field label="Jumlah maksimal">
-            <div className="flex flex-wrap gap-1.5">
-              {CLIP_COUNTS.map((n) => (
-                <button key={n} type="button" aria-pressed={maxClips === n} onClick={() => setMaxClips(n)} className={`${chip} ${maxClips === n ? chipOn : chipOff}`}>
-                  {n} clip
-                </button>
-              ))}
-            </div>
-          </Field>
-          <Field label="Bahasa caption">
-            <div className="flex flex-wrap gap-1.5">
-              <button type="button" aria-pressed={language === "auto"} onClick={() => setLanguage("auto")} className={`${chip} ${language === "auto" ? chipOn : chipOff}`}>Ikuti video</button>
-              <button type="button" aria-pressed={language === "id"} onClick={() => setLanguage("id")} className={`${chip} ${language === "id" ? chipOn : chipOff}`}>Indonesia</button>
-            </div>
-          </Field>
-          <Field label="Nama proyek">
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={kind === "url" ? link?.title || "Judul video" : fileTitle || "Nama proyek"} maxLength={120} className={input} />
-          </Field>
+      <section className="space-y-4 rounded-xl border bg-card p-4">
+        {step(2, "Pengaturan clip")}
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <Choice label="Diposting ke" value={platform} onPick={setPlatform} options={CLIP_PLATFORMS.map((id) => ({ value: id, label: SHORT[id] ?? CLIP_PLATFORM_LABEL[id] }))} />
+          <Choice label="Panjang tiap clip (detik)" value={length} onPick={setLength} options={CLIP_LENGTHS.map((l) => ({ value: l, label: l.label.replace(" detik", "") }))} />
+          <Choice label="Jumlah clip maksimal" value={maxClips} onPick={setMaxClips} options={CLIP_COUNTS.map((n) => ({ value: n as number, label: String(n) }))} />
+          <Choice label="Bahasa judul & caption" value={language} onPick={setLanguage} options={[{ value: "auto" as const, label: "Ikuti video" }, { value: "id" as const, label: "Indonesia" }]} />
         </div>
-        <button
-          type="button"
-          disabled={pending}
-          onClick={submit}
-          className="mt-auto flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
-        >
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
+          <label className="space-y-1.5">
+            <span className="block text-xs font-medium text-muted-foreground">Preset gaya</span>
+            <select value={preset} onChange={(e) => setPreset(e.target.value)} className={input}>
+              <option value="">Bawaan</option>
+              {presets.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1.5">
+            <span className="block text-xs font-medium text-muted-foreground">Nama & istilah penting (opsional, agar subtitle dieja benar oleh AI)</span>
+            <input value={glossary} onChange={(e) => setGlossary(e.target.value)} maxLength={600} placeholder="mis. Thom Haye, Persib, Bojan Hodak, Lion City Sailors" className={input} />
+          </label>
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-3 rounded-xl border bg-card p-4 sm:flex-row sm:items-end">
+        <label className="min-w-0 flex-1 space-y-1.5">
+          <span className="flex items-center gap-2 text-sm font-semibold">
+            <span className="grid size-5 place-items-center rounded-full bg-primary/15 text-[11px] text-brand-light">3</span>
+            Nama proyek <span className="text-xs font-normal text-muted-foreground">(opsional)</span>
+          </span>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={kind === "url" ? link?.title || "Judul video" : fileTitle || "Nama proyek"} maxLength={120} className={input} />
+        </label>
+        <button type="submit" disabled={pending} className="flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60">
           {pending ? <Loader2 className="size-4 animate-spin" /> : null} Buat proyek clipping <ArrowRight className="size-4" />
         </button>
       </section>
-    </div>
+    </form>
   );
 }

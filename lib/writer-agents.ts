@@ -103,7 +103,11 @@ export async function askCli(agent: CliAgent, prompt: string, model = "", timeou
     const { code, stdout, stderr } = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
       // .cmd shims need a shell on Windows; the arguments above are fixed (the prompt goes over stdin, never the command line)
       const shell = /\.cmd$/i.test(agent.path);
-      const child = spawn(shell ? `"${agent.path}"` : agent.path, args, { cwd, shell, windowsHide: true, env: { ...process.env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } });
+      const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+      // Claude Code answers on the owner's Claude login (subscription): an endpoint or key inherited from whoever
+      // started the app would silently send it elsewhere (another provider, or paid API use). Wrappers set their own.
+      if (agent.kind === "claude") for (const k of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]) delete env[k];
+      const child = spawn(shell ? `"${agent.path}"` : agent.path, args, { cwd, shell, windowsHide: true, env });
       let stdout = "";
       let stderr = "";
       const timer = setTimeout(() => (child.kill(), reject(new Error(`${agent.name} tidak menjawab dalam ${Math.round(timeoutMs / 1000)} dtk.`))), timeoutMs);
@@ -137,7 +141,8 @@ export async function askApi(cfg: ApiConfig, prompt: string, timeoutMs = 150_000
   const res = await fetch(`${cfg.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
-    body: JSON.stringify({ model: cfg.model, messages: [{ role: "user", content: prompt }], temperature: 0.8, stream: false }),
+    // GLM thinks before answering by default: a long prompt (a clip transcript) then runs past the timeout; off it answers ~8× faster
+    body: JSON.stringify({ model: cfg.model, messages: [{ role: "user", content: prompt }], temperature: 0.8, stream: false, ...(/z\.ai|bigmodel\.cn/i.test(cfg.baseUrl) ? { thinking: { type: "disabled" } } : {}) }),
     signal: AbortSignal.timeout(timeoutMs),
   });
   const j = (await res.json().catch(() => null)) as { choices?: { message?: { content?: string } }[]; error?: { message?: string } | string } | null;

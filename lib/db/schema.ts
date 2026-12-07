@@ -1,4 +1,4 @@
-import type { ClipOptions } from "@/lib/clipping/shared";
+import type { ClipEdit, ClipOptions, ClipStyle } from "@/lib/clipping/shared";
 import type { ProjectEdit } from "@/lib/edit";
 import { sql } from "drizzle-orm";
 import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
@@ -303,9 +303,9 @@ export const clipProjects = sqliteTable("clip_projects", {
   duration: real("duration"), // seconds of the source (null until it is known)
   options: text("options", { mode: "json" }).$type<ClipOptions>().notNull(),
   status: text("status", { enum: ["draft", "running", "done", "failed"] }).notNull().default("draft"),
-  stage: text("stage", { enum: ["transkrip", "pilih", "render"] }), // what is running now (null when idle)
+  stage: text("stage", { enum: ["transkrip", "koreksi", "pilih", "broll", "render"] }), // what is running now (null when idle)
   progress: text("progress"), // a line about the running stage ("Mengunduh video · 8,1 MiB/s"), read by the status bar
-  stageDone: text("stage_done", { enum: ["transkrip", "pilih", "render"] }), // the last stage that ended by itself (a cancel clears it): with updated_at it tells the status bar a stage just finished
+  stageDone: text("stage_done", { enum: ["transkrip", "koreksi", "pilih", "broll", "render"] }), // the last stage that ended by itself (a cancel clears it): with updated_at it tells the status bar a stage just finished
   error: text("error"),
   engineId: text("engine_id"), // AutoClip's own project id once the source was ingested
   transcript: text("transcript"), // SRT of the source ("" until it is transcribed)
@@ -334,6 +334,8 @@ export const clips = sqliteTable(
     video: text("video"), // MEDIA_DIR-relative render
     cover: text("cover"),
     error: text("error"),
+    style: text("style", { mode: "json" }).$type<ClipStyle>(), // this clip's own look (the clip editor); null = the project's style
+    edit: text("edit", { mode: "json" }).$type<ClipEdit>(), // what the clip is made of beyond its own span: more A-roll parts (J/L cuts), B-roll
   },
   (t) => [index("clips_project_idx").on(t.projectId)],
 );

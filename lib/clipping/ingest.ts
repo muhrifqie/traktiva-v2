@@ -1,4 +1,5 @@
 import "server-only";
+import { Cancelled } from "@/lib/jobs";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -125,6 +126,14 @@ export async function transcribeProject(id: number) {
     Object.assign(values, { source: toRel(dest) });
   }
   await db.update(clipProjects).set(values).where(eq(clipProjects.id, id));
+  // machine captions mishear names and terms: the project's AI proofreads them before anyone cuts a clip. A failure
+  // here leaves the transcript as it came (it can be corrected later from the project's menu); a cancel stops the stage.
+  try {
+    await (await import("@/lib/clipping/fix")).fixTranscript(id);
+  } catch (e) {
+    if (e instanceof Cancelled) throw e;
+    console.warn(`[clipping] project #${id}: subtitles left uncorrected:`, e instanceof Error ? e.message : e);
+  }
   await makeClipThumb(id); // its card shows a frame of the video from now on, instead of YouTube's thumbnail
   await settleClipProject(id);
 }

@@ -5,7 +5,8 @@ import { and, count, desc, eq, isNotNull } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { clipProjects, clips, type Clip, type ClipProject } from "@/lib/db/schema";
 import { MEDIA_DIR, extractFrames, openMediaFolder, probeMedia, removeMedia, resolveMedia, toRel } from "@/lib/media";
-import { canPreview, SOURCE_EXTENSIONS, youTubeThumb, type ClipOptions, type ClipStyle } from "@/lib/clipping/shared";
+import { parseSrt, toSrt } from "@/lib/clipping/srt";
+import { canPreview, SOURCE_EXTENSIONS, youTubeThumb, type ClipEdit, type ClipOptions, type ClipStyle } from "@/lib/clipping/shared";
 
 // Clipping projects. Everything of a project lives in MEDIA_DIR/Clipping/<date> <title> (<id>)/: the source video
 // (linked, not copied, when it is on the same drive), later its transcript and renders. The DB keeps text and
@@ -118,6 +119,83 @@ export async function setClipStyle(id: number, style: ClipStyle) {
   await db.update(clipProjects).set({ options: { ...p.options, style } }).where(eq(clipProjects.id, id));
   await db.update(clips).set({ status: "planned" }).where(and(eq(clips.projectId, id), eq(clips.status, "done")));
   await settleClipProject(id);
+}
+
+/**
+ * Fix the words of one transcript line (a mistake of the transcription): the captions of every clip use it, so the
+ * rendered clips it falls in wait for the next render.
+ */
+export async function setCueText(projectId: number, index: number, text: string) {
+  const p = await getClipProject(projectId);
+  if (p.status === "running") throw new Error("Proyek sedang diproses. Tunggu selesai, atau batalkan dulu.");
+  const cues = parseSrt(p.transcript ?? "");
+  const cue = cues[index];
+  if (!cue) throw new Error("Baris transkrip tidak ditemukan. Muat ulang halaman ini.");
+  cue.text = text;
+  await db.update(clipProjects).set({ transcript: toSrt(cues) }).where(eq(clipProjects.id, projectId));
+  for (const c of await listClips(projectId))
+    if (c.status === "done" && c.end > cue.start && c.start < cue.end) await db.update(clips).set({ status: "planned" }).where(eq(clips.id, c.id));
+  await settleClipProject(projectId);
+}
+
+/**
+ * What a clip is made of beyond its own span (more A-roll parts with their J/L-cuts, B-roll). Every part has to lie
+ * in the source; a rendered clip no longer matches it and waits for the next render.
+ */
+export async function setClipEdit(clipId: number, e: ClipEdit) {
+  const c = await getClip(clipId);
+  const p = await getClipProject(c.projectId);
+  if (p.status === "running") throw new Error("Proyek sedang diproses. Tunggu selesai, atau batalkan dulu.");
+  for (const part of e.parts ?? []) {
+    if (!(part.end - part.start >= 1)) throw new Error("Setiap bagian minimal 1 detik.");
+    if (p.duration && part.end > p.duration + 0.5) throw new Error("Bagian clip melebihi durasi video.");
+  }
+  for (const r of e.broll ?? []) {
+    if (!r.file) continue;
+    const abs = resolveMedia(r.file);
+    if (!abs.startsWith(path.resolve(MEDIA_DIR) + path.sep) || !(await fs.stat(abs).then((st) => st.isFile(), () => false))) throw new Error("File B-roll tidak ditemukan. Tambahkan lagi.");
+  }
+  const edit: ClipEdit | null = e.parts?.length || e.broll?.length ? { parts: e.parts?.length ? e.parts : undefined, broll: e.broll?.length ? e.broll : undefined } : null;
+  await db.update(clips).set({ edit, ...(c.status === "done" ? { status: "planned" as const } : {}) }).where(eq(clips.id, clipId));
+  await settleClipProject(c.projectId);
+  return c.projectId;
+}
+
+const BROLL_VIDEO = [".mp4", ".webm", ".mov", ".mkv"];
+const BROLL_IMAGE = [".jpg", ".jpeg", ".png", ".webp"];
+
+/** Bring a video or a picture from this PC into the project's folder, for B-roll. */
+export async function importBrollFile(projectId: number, file: string) {
+  const p = await getClipProject(projectId);
+  if (!path.isAbsolute(file)) throw new Error("Masukkan lokasi lengkap file (mis. D:\\Video\\gameplay.mp4).");
+  const ext = path.extname(file).toLowerCase();
+  const image = BROLL_IMAGE.includes(ext);
+  if (!image && !BROLL_VIDEO.includes(ext)) throw new Error("Pakai video MP4, WebM, MOV, MKV, atau gambar JPG, PNG, WebP.");
+  const st = await fs.stat(file).catch(() => null);
+  if (!st?.isFile()) throw new Error("File tidak ditemukan. Periksa lokasinya.");
+  const dir = path.join(resolveMedia(p.folder), "broll");
+  await fs.mkdir(dir, { recursive: true });
+  const name = `${path.basename(file, ext).replace(/[^\w.-]+/g, "-").slice(0, 40) || "broll"}-${Date.now().toString(36)}${ext}`;
+  const dest = path.join(dir, name);
+  await fs.link(file, dest).catch(() => fs.copyFile(file, dest)); // another drive: copy
+  const rel = toRel(dest);
+  const seconds = image ? 0 : (await probeMedia(rel).catch(() => null))?.seconds ?? 0;
+  return { file: rel, image, seconds };
+}
+
+/** One clip's own look (null: back to the project's). A rendered clip no longer matches it and waits for the next render. */
+export async function setOwnClipStyle(clipId: number, style: ClipStyle | null) {
+  const c = await getClip(clipId);
+  if ((await getClipProject(c.projectId)).status === "running") throw new Error("Proyek sedang diproses. Tunggu selesai, atau batalkan dulu.");
+  await db.update(clips).set({ style, ...(c.status === "done" ? { status: "planned" as const } : {}) }).where(eq(clips.id, clipId));
+  await settleClipProject(c.projectId);
+  return c.projectId;
+}
+
+/** One look for every clip of the project: it becomes the project's style and the clips' own looks are dropped. */
+export async function styleAllClips(projectId: number, style: ClipStyle) {
+  await setClipStyle(projectId, style);
+  await db.update(clips).set({ style: null }).where(eq(clips.projectId, projectId));
 }
 
 /** A clip is at least one second long and ends inside the source video (known once it is probed or downloaded). */

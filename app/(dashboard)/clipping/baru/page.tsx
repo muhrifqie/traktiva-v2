@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
+import { getSettings } from "@/lib/settings";
 import { NewClipForm } from "./new-clip-form";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +14,7 @@ export default async function NewClipPage() {
           <ArrowLeft className="size-4" /> Kembali
         </Link>
       </PageHeader>
-      <NewClipForm />
+      <NewClipForm presets={getSettings().clipPresets ?? []} />
     </>
   );
 }

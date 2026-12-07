@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import ffmpegPath from "ffmpeg-static";
 import type { VideoProject } from "@/lib/db/schema";
 import {
-  ACCENTS, ANIM_DUR, autoCaptions, captionsFromWords, CAPTION_ANIMS, CAPTION_FONTS, CAPTION_PRESETS, OUT_DUR, clamp, cutsOf, DEFAULT_CAPTION_STYLE, DEFAULT_FX, DEFAULT_SAFE, FX, exportSize, needsNormalize, normalizeEdit, OVERLAY_KINDS, round2, TRANSITIONS, uid,
+  ACCENTS, ANIM_DUR, autoCaptions, mirroredOut, captionsFromWords, CAPTION_ANIMS, CAPTION_FONTS, CAPTION_PRESETS, OUT_DUR, clamp, cutsOf, DEFAULT_CAPTION_STYLE, DEFAULT_FX, DEFAULT_SAFE, FX, exportSize, needsNormalize, normalizeEdit, OVERLAY_KINDS, round2, TRANSITIONS, uid,
   type CaptionAnim, type EditOverlay, type EditVoice, type ProjectEdit,
 } from "@/lib/edit";
 import { probeMedia, resolveMedia, writeMedia } from "@/lib/media";
@@ -119,34 +119,37 @@ export type CaptionOverlay = { start: number; end: number; x: number; y: number;
 export function captionStill(o: Omit<CaptionOverlay, "png">, anim: CaptionAnim, height: number): { filter: string | null; x: string; y: string } {
   const x = Math.round(o.x), y = Math.round(o.y);
   if (anim === "none" && !o.out) return { filter: null, x: String(x), y: String(y) };
-  const d = ANIM_DUR[anim] || 0.01, a = o.start.toFixed(2);
-  const P = (tv: string) => `clip((${tv}-${a})/${d},0,1)`;
+  const d = ANIM_DUR[anim] || 0.01, a = o.start.toFixed(2), e = o.end.toFixed(2);
+  // with `out` (mirroredOut) the same curve runs backwards over the last `d` seconds: progress = min(entering, leaving)
+  const back = !!o.out && mirroredOut(anim);
+  const P = (tv: string) => (back ? `min(clip((${tv}-${a})/${d},0,1),clip((${e}-${tv})/${d},0,1))` : `clip((${tv}-${a})/${d},0,1)`);
+  const fadeOut = (dur: number) => (back ? `,fade=t=out:st=${Math.max(o.start, o.end - dur).toFixed(2)}:d=${round2(dur)}:alpha=1` : "");
   let chain = "format=rgba";
   let ox = String(x), oy = String(y);
-  if (anim === "fade" || anim === "naik") chain += `,fade=t=in:st=${a}:d=${d}:alpha=1`;
+  if (anim === "fade" || anim === "naik") chain += `,fade=t=in:st=${a}:d=${d}:alpha=1${fadeOut(d)}`;
   if (anim === "naik") oy = `'${y}+pow(1-${P("t")},3)*${round2(0.05 * height)}'`;
   if (anim === "pop") {
     const sc = `(0.6+0.4*(1+2.70158*pow(${P("t")}-1,3)+1.70158*pow(${P("t")}-1,2)))`;
-    chain += `,scale=w='max(2,trunc(iw*${sc}/2)*2)':h=-2:eval=frame,fade=t=in:st=${a}:d=${round2(d / 4)}:alpha=1`;
+    chain += `,scale=w='max(2,trunc(iw*${sc}/2)*2)':h=-2:eval=frame,fade=t=in:st=${a}:d=${round2(d / 4)}:alpha=1${fadeOut(d / 4)}`;
     ox = `'${x}+(${Math.round(o.w)}-overlay_w)/2'`;
     oy = `'${y}+(${Math.round(o.h)}-overlay_h)/2'`;
   }
   if (anim === "sapu") chain += `,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,W*${P("T")}),alpha(X,Y),0)'`;
   if (anim === "zoom") {
-    chain += `,scale=w='max(2,trunc(iw*(1.5-0.5*(1-pow(1-${P("t")},3)))/2)*2)':h=-2:eval=frame,fade=t=in:st=${a}:d=${round2(d / 4)}:alpha=1`;
+    chain += `,scale=w='max(2,trunc(iw*(1.5-0.5*(1-pow(1-${P("t")},3)))/2)*2)':h=-2:eval=frame,fade=t=in:st=${a}:d=${round2(d / 4)}:alpha=1${fadeOut(d / 4)}`;
     ox = `'${x}+(${Math.round(o.w)}-overlay_w)/2'`;
     oy = `'${y}+(${Math.round(o.h)}-overlay_h)/2'`;
   }
   if (anim === "kiri") {
-    chain += `,fade=t=in:st=${a}:d=${d}:alpha=1`;
+    chain += `,fade=t=in:st=${a}:d=${d}:alpha=1${fadeOut(d)}`;
     ox = `'${x}-${round2(0.25 * height)}*pow(1-${P("t")},3)'`;
   }
   if (anim === "pantul") {
     chain += `,fade=t=in:st=${a}:d=${round2(d / 5)}:alpha=1`;
     oy = `'${y}-${round2(0.08 * height)}*exp(-5*${P("t")})*cos(10.5*${P("t")})*(1-${P("t")})'`;
   }
-  // exit fade over the last OUT_DUR seconds (blitCaption does the same)
-  if (o.out) chain += `,fade=t=out:st=${Math.max(o.start, o.end - OUT_DUR).toFixed(2)}:d=${OUT_DUR}:alpha=1`;
+  // no backwards exit for this one: a fade over the last OUT_DUR seconds (blitCaption does the same)
+  if (o.out && !back) chain += `,fade=t=out:st=${Math.max(o.start, o.end - OUT_DUR).toFixed(2)}:d=${OUT_DUR}:alpha=1`;
   return { filter: chain, x: ox, y: oy };
 }
 

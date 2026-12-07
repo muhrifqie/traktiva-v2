@@ -5,7 +5,7 @@ import { Search } from "lucide-react";
 import { clock } from "@/lib/clipping/shared";
 import type { Cue } from "@/lib/clipping/srt";
 
-/** The transcript under the player, in a list of its own that scrolls: click a line to hear it from there; search to find a moment by its words. */
+/** The transcript tab, a list of its own that scrolls: click a line to hear it from there; search to find a moment by its words. */
 export function Transcript({ cues, now, onPick }: { cues: Cue[]; now: number; onPick: (t: number) => void }) {
   const [q, setQ] = useState("");
   const list = useRef<HTMLUListElement | null>(null);
@@ -22,18 +22,18 @@ export function Transcript({ cues, now, onPick }: { cues: Cue[]; now: number; on
     if (top < box.scrollTop || top + el.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top - box.clientHeight / 2;
   }, [active]);
 
-  if (!cues.length) return null;
+  if (!cues.length)
+    return <p className="m-3 rounded-xl border border-dashed px-6 py-8 text-center text-xs text-muted-foreground">Transkrip muncul di sini setelah dibuat.</p>;
   return (
-    <div className="flex min-h-24 shrink-0 flex-col gap-2 overflow-hidden rounded-xl border bg-background/40 p-3 xl:min-h-0">
+    <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
       <div className="flex shrink-0 items-center gap-2">
-        <span className="text-[13px] font-medium">Transkrip</span>
-        <span className="truncate text-[11px] text-muted-foreground">{cues.length} baris · klik baris untuk mendengar dari situ</span>
+        <span className="truncate text-[11px] text-muted-foreground">Klik baris untuk memutar dari situ</span>
         <label className="ml-auto flex h-7 w-44 shrink-0 items-center gap-2 rounded-lg border bg-background px-2 focus-within:border-ring sm:w-56">
           <Search className="size-3.5 shrink-0 text-muted-foreground" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari kata…" className="w-full bg-transparent text-xs outline-none" />
         </label>
       </div>
-      <ul ref={list} className="max-h-52 min-h-0 space-y-0.5 overflow-y-auto xl:max-h-none xl:flex-1">
+      <ul ref={list} className="max-h-96 min-h-0 space-y-0.5 overflow-y-auto xl:max-h-none xl:flex-1">
         {shown.map((c) => {
           const on = cues.indexOf(c) === active;
           return (

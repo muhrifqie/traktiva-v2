@@ -10,7 +10,10 @@ export type CaptionFont =
   | "instrument" | "dmserif" | "playfair"
   | "bricolage" | "poppins" | "caveat" | "lilita"
   | "unbounded" | "dela" | "oswald"
-  | "segoe" | "bangers" | "pacifico" | "marker"; // last row: older fonts, hidden from the picker (old projects still render)
+  | "segoe" | "bangers" | "pacifico" | "marker"
+  | "rubik" | "kanit" | "sora" | "nunito" | "fredoka" | "spacegrotesk" | "titan" | "kalam" | "lobster"
+  | "barlow" | "teko" | "righteous" | "russo" | "bungee" | "luckiest"
+  | "abril" | "cinzel" | "cormorant" | "dancing" | "satisfy";
 export type FontMood = "jualan" | "estetik" | "santai" | "display";
 // x/y: center of the text block as 0-1 of width/height, size: font px / video width
 export type CaptionStyle = {
@@ -100,6 +103,22 @@ export const CAPTION_LOOKS: { id: string; label: string; use: string; style: Par
   { id: "santai", label: "Coretan santai", use: "Gaya ngobrol, tulisan tangan", style: { preset: "minimal", font: "caveat", upper: false, size: 0.085, y: 0.64, anim: "pantul", karaoke: false, color: "#ffe03d", box: null, stroke: 0.06, shadow: 0.5, spacing: 0, lineHeight: 1, light: false } },
   { id: "bersih", label: "Clean modern", use: "Teks rapi tanpa outline", style: { preset: "bersih", font: "bricolage", upper: false, size: 0.058, y: 0.68, anim: "naik", karaoke: false, color: "#ffffff", box: null, stroke: null, shadow: 0.8, spacing: -0.01, lineHeight: 1.1, light: false } },
   { id: "bold", label: "Display tebal", use: "Satu kata besar yang nendang", style: { preset: "komik", font: "dela", upper: true, size: 0.07, y: 0.48, anim: "zoom", karaoke: false, color: "#ffffff", box: null, stroke: 0.18, shadow: 0, spacing: 0, lineHeight: 1.05, light: false } },
+  { id: "komik", label: "Komik", use: "Lucu, reaksi, meme", style: { preset: "komik", font: "bangers", upper: true, size: 0.074, y: 0.5, anim: "pantul", karaoke: false, color: "#ffe03d", box: null, stroke: 0.2, shadow: 0, spacing: 0.04, lineHeight: 1.05, light: false } },
+  { id: "kartun", label: "Kartun tebal", use: "Konten anak, game, kocak", style: { preset: "tiktok", font: "luckiest", upper: true, size: 0.068, y: 0.6, anim: "pop", karaoke: true, accent: "#39ff88", color: "#ffffff", box: null, stroke: 0.2, shadow: 0.4, spacing: 0.02, lineHeight: 1.1, light: false } },
+  { id: "gaming", label: "Gaming", use: "Game, highlight, kompetitif", style: { preset: "neon", font: "russo", upper: true, size: 0.056, y: 0.62, anim: "zoom", karaoke: false, color: "#39ff88", box: null, stroke: null, shadow: 0, spacing: 0.03, lineHeight: 1.15, light: false } },
+  { id: "esport", label: "Esport", use: "Skor, turnamen, aksi cepat", style: { preset: "kotak", font: "teko", upper: true, size: 0.078, y: 0.3, anim: "kiri", karaoke: false, color: "#ffffff", box: "#7c3aed", stroke: null, shadow: 0.4, spacing: 0.03, lineHeight: 1.05, light: false } },
+  { id: "beritatv", label: "Berita TV", use: "Info, fakta, breaking news", style: { preset: "merah", font: "barlow", upper: true, size: 0.056, y: 0.74, anim: "sapu", karaoke: false, color: "#ffffff", box: "#1d4ed8", stroke: null, shadow: 0.3, spacing: 0.02, lineHeight: 1.15, light: false } },
+  { id: "podcast", label: "Podcast", use: "Ngobrol, wawancara, opini", style: { preset: "kotak", font: "rubik", upper: false, size: 0.05, y: 0.7, anim: "naik", karaoke: true, accent: "#ffe03d", color: "#ffffff", box: "#111111", stroke: null, shadow: 0.2, spacing: 0, lineHeight: 1.2, light: false } },
+  { id: "sinetron", label: "Sinetron", use: "Drama, cerita, POV", style: { preset: "kuning", font: "kanit", upper: false, size: 0.058, y: 0.7, anim: "fade", karaoke: false, color: null, box: null, stroke: 0.12, shadow: 0.6, spacing: 0, lineHeight: 1.15, light: false } },
+  { id: "horor", label: "Horor", use: "Cerita seram, misteri", style: { preset: "bersih", font: "cinzel", upper: true, size: 0.06, y: 0.5, anim: "fade", karaoke: false, color: "#ff2b2b", box: null, stroke: null, shadow: 1, spacing: 0.08, lineHeight: 1.15, light: false, out: true } },
+  { id: "film", label: "Film", use: "Trailer, cerita sinematik", style: { preset: "bersih", font: "bebas", upper: true, size: 0.08, y: 0.5, anim: "fade", karaoke: false, color: "#ffffff", box: null, stroke: null, shadow: 0.8, spacing: 0.12, lineHeight: 1, light: false, out: true } },
+  { id: "pastel", label: "Bubble pastel", use: "Imut, lifestyle, cewek", style: { preset: "bubble", font: "fredoka", upper: false, size: 0.054, y: 0.68, anim: "pantul", karaoke: false, color: "#4a1d3f", box: "#ffc4e1", stroke: null, shadow: 0.3, spacing: 0, lineHeight: 1.2, light: false } },
+  { id: "retro", label: "Retro", use: "Nostalgia, 90-an, vintage", style: { preset: "gradasi", font: "righteous", upper: true, size: 0.064, y: 0.5, anim: "pop", karaoke: false, color: "#ff7a1a", box: null, stroke: 0.12, shadow: 0.5, spacing: 0.02, lineHeight: 1.1, light: false } },
+  { id: "romantis", label: "Romantis", use: "Cinta, quotes, galau", style: { preset: "bersih", font: "dancing", upper: false, size: 0.08, y: 0.6, anim: "fade", karaoke: false, color: "#ffd1e3", box: null, stroke: null, shadow: 0.7, spacing: 0, lineHeight: 1.05, light: false, out: true } },
+  { id: "mewah", label: "Mewah emas", use: "Premium, motivasi, sukses", style: { preset: "bersih", font: "cormorant", upper: false, size: 0.074, y: 0.55, anim: "sapu", karaoke: false, color: "#f5c76b", box: null, stroke: null, shadow: 0.8, spacing: 0.02, lineHeight: 1.05, light: false, out: true } },
+  { id: "coretan", label: "Spidol", use: "Catatan, tips, tutorial", style: { preset: "minimal", font: "marker", upper: false, size: 0.066, y: 0.64, anim: "naik", karaoke: false, color: "#ffffff", box: null, stroke: 0.08, shadow: 0.5, spacing: 0, lineHeight: 1.1, light: false } },
+  { id: "jalanan", label: "Bungee street", use: "Hype, olahraga, musik", style: { preset: "komik", font: "bungee", upper: true, size: 0.06, y: 0.45, anim: "zoom", karaoke: false, color: "#38bdf8", box: null, stroke: 0.18, shadow: 0, spacing: 0, lineHeight: 1.1, light: false } },
+  { id: "motivasi", label: "Motivasi", use: "Kutipan besar, inspirasi", style: { preset: "tiktok", font: "abril", upper: false, size: 0.072, y: 0.5, anim: "naik", karaoke: true, accent: "#ff7a1a", color: "#ffffff", box: null, stroke: 0.1, shadow: 0.6, spacing: 0, lineHeight: 1.1, light: false } },
 ];
 
 export const CAPTION_ANIMS: { id: CaptionAnim; label: string }[] = [
@@ -135,10 +154,30 @@ export const CAPTION_FONTS: FontInfo[] = [
   { id: "unbounded", label: "Unbounded", css: "Unbounded", weight: 800, light: 500, mood: "display" },
   { id: "dela", label: "Dela Gothic", css: '"Dela Gothic One"', weight: 400, mood: "display" },
   { id: "oswald", label: "Oswald", css: "Oswald", weight: 700, light: 500, mood: "display" },
-  { id: "segoe", label: "Segoe UI", css: '"Segoe UI", "Helvetica Neue", Arial', weight: 800, light: 600, mood: "jualan", hidden: true },
-  { id: "bangers", label: "Bangers", css: "Bangers", weight: 400, mood: "display", hidden: true },
-  { id: "pacifico", label: "Pacifico", css: "Pacifico", weight: 400, mood: "santai", hidden: true },
-  { id: "marker", label: "Marker", css: '"Permanent Marker"', weight: 400, mood: "santai", hidden: true },
+  { id: "rubik", label: "Rubik", css: "Rubik", weight: 800, light: 500, mood: "jualan" },
+  { id: "kanit", label: "Kanit", css: "Kanit", weight: 800, light: 500, mood: "jualan" },
+  { id: "sora", label: "Sora", css: "Sora", weight: 800, light: 500, mood: "jualan" },
+  { id: "abril", label: "Abril Fatface", css: '"Abril Fatface"', weight: 400, mood: "estetik" },
+  { id: "cinzel", label: "Cinzel", css: "Cinzel", weight: 800, light: 600, mood: "estetik" },
+  { id: "cormorant", label: "Cormorant", css: '"Cormorant Garamond"', weight: 700, light: 500, italic: true, mood: "estetik" },
+  { id: "dancing", label: "Dancing Script", css: '"Dancing Script"', weight: 700, light: 500, mood: "estetik" },
+  { id: "satisfy", label: "Satisfy", css: "Satisfy", weight: 400, mood: "estetik" },
+  { id: "nunito", label: "Nunito", css: "Nunito", weight: 900, light: 600, mood: "santai" },
+  { id: "fredoka", label: "Fredoka", css: "Fredoka", weight: 700, light: 500, mood: "santai" },
+  { id: "spacegrotesk", label: "Space Grotesk", css: '"Space Grotesk"', weight: 700, light: 500, mood: "santai" },
+  { id: "titan", label: "Titan One", css: '"Titan One"', weight: 400, mood: "santai" },
+  { id: "kalam", label: "Kalam", css: "Kalam", weight: 700, light: 400, mood: "santai" },
+  { id: "lobster", label: "Lobster", css: "Lobster", weight: 400, mood: "santai" },
+  { id: "pacifico", label: "Pacifico", css: "Pacifico", weight: 400, mood: "santai" },
+  { id: "marker", label: "Marker", css: '"Permanent Marker"', weight: 400, mood: "santai" },
+  { id: "barlow", label: "Barlow Condensed", css: '"Barlow Condensed"', weight: 800, light: 600, mood: "display" },
+  { id: "teko", label: "Teko", css: "Teko", weight: 700, light: 500, mood: "display" },
+  { id: "righteous", label: "Righteous", css: "Righteous", weight: 400, mood: "display" },
+  { id: "russo", label: "Russo One", css: '"Russo One"', weight: 400, mood: "display" },
+  { id: "bungee", label: "Bungee", css: "Bungee", weight: 400, mood: "display" },
+  { id: "luckiest", label: "Luckiest Guy", css: '"Luckiest Guy"', weight: 400, mood: "display" },
+  { id: "bangers", label: "Bangers", css: "Bangers", weight: 400, mood: "display" },
+  { id: "segoe", label: "Segoe UI", css: '"Segoe UI", "Helvetica Neue", Arial', weight: 800, light: 600, mood: "jualan", hidden: true }, // older projects still render
 ];
 export const FONT_MOODS: { id: FontMood; label: string }[] = [
   { id: "jualan", label: "Jualan" },
@@ -506,13 +545,19 @@ export function animState(anim: CaptionAnim, p: number) {
   }
 }
 
+/** Exits that play their entrance backwards (pop shrinks away, naik sinks, geser slides back…); the rest fade out. */
+export const mirroredOut = (anim: CaptionAnim) => anim !== "none" && anim !== "pantul";
+
 /**
  * Paint a pre-rendered still (src = full-frame canvas, box = its painted area) at time t into its life.
- * `left` = seconds until it ends (exit fade over the last OUT_DUR when `out`). dx/dy are fractions of the height.
+ * `left` = seconds until it ends; with `out` it leaves by its entrance played backwards, or a fade over the last
+ * OUT_DUR (mirroredOut). dx/dy are fractions of the height.
  */
 export function blitCaption(ctx: CanvasRenderingContext2D, src: CanvasImageSource, box: Box, H: number, anim: CaptionAnim, t: number, sx = box.x, sy = box.y, out = false, left = Infinity) {
-  const a = animState(anim, ANIM_DUR[anim] ? t / ANIM_DUR[anim] : 1);
-  const alpha = a.alpha * (out ? clamp(left / OUT_DUR, 0, 1) : 1);
+  const d = ANIM_DUR[anim];
+  const back = out && mirroredOut(anim);
+  const a = animState(anim, d ? Math.min(t / d, back ? left / d : Infinity) : 1);
+  const alpha = a.alpha * (out && !back ? clamp(left / OUT_DUR, 0, 1) : 1);
   if (alpha <= 0 || a.reveal <= 0) return;
   const w = box.w * a.scale, h = box.h * a.scale;
   ctx.save();

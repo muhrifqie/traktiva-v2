@@ -8,17 +8,14 @@ import { toast } from "sonner";
 import { confirmDialog } from "@/components/confirm-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { canPreview, CLIP_PLATFORM_LABEL, lengthLabel } from "@/lib/clipping/shared";
-import { clipStyleOf } from "@/lib/clipping/text";
 import { mediaUrl } from "@/lib/media-url";
-import { addClip, deleteClipProject, openFolder, saveClipText, startStage } from "../actions";
+import { addClip, deleteClipProject, openFolder } from "../actions";
 import { Thumb, useNow } from "../parts";
-import { ClipEditor } from "./clip-editor";
 import { ClipList } from "./clip-list";
 import { Pipeline } from "./pipeline";
 import { Results } from "./results";
 import { SourcePlayer, usePlayer, type Span } from "./source-player";
-import { StyleDialog } from "./style-dialog";
-import { drawClipOverlays } from "./text-render";
+import { drawAndRender } from "./render-client";
 import { Transcript } from "./transcript";
 import type { ClipView, WorkspaceProject } from "../types";
 
@@ -36,25 +33,13 @@ export function ClipWorkspace({ project: p, clips }: { project: WorkspaceProject
   const player = usePlayer();
   const now = useNow(p.status === "running");
   const [range, setRange] = useState<Span>({ start: 0, end: 0 }); // what "Awal" and "Akhir" marked
-  const [editing, setEditing] = useState<ClipView | null>(null);
-  const [tab, setTab] = useState<"clips" | "results">("clips");
-  const [styling, setStyling] = useState(false);
+  const [tab, setTab] = useState<"clips" | "transcript" | "results">(() => (!clips.length && p.cues.length ? "transcript" : "clips"));
   const [note, setNote] = useState<string | null>(null); // what the Render button is busy with
 
-  // "Render": the page draws each clip's text first (the same drawing as the live preview) and hands it to the
-  // server; only then the job starts, and from there it runs on its own, page open or not.
   const renderAll = () =>
     start(async () => {
-      const style = clipStyleOf(p.options);
-      const todo = clips.filter((c) => c.selected && c.status !== "done");
       try {
-        if (style.title.on || style.subtitle.on)
-          for (const [i, c] of todo.entries()) {
-            setNote(`Menggambar teks ${i + 1} dari ${todo.length}…`);
-            await saveClipText(p.id, c.id, await drawClipOverlays(c, p.cues, style, p.options.platforms[0]));
-          }
-        await startStage(p.id, "render");
-        window.dispatchEvent(new Event("traktiva:status"));
+        await drawAndRender(p, clips, setNote);
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Gagal memulai render");
       } finally {
@@ -147,11 +132,10 @@ export function ClipWorkspace({ project: p, clips }: { project: WorkspaceProject
         </p>
       ) : null}
 
-      <Pipeline p={p} clips={clips} cues={p.cues.length} now={now} pending={pending} note={note} onStyle={() => setStyling(true)} onRender={() => void renderAll()} />
+      <Pipeline p={p} clips={clips} cues={p.cues.length} now={now} pending={pending} note={note} onRender={() => void renderAll()} onResults={() => setTab("results")} />
 
-      <div className="grid min-h-0 gap-3 xl:min-h-0 xl:flex-1 xl:grid-cols-2 xl:grid-rows-1">
-        {/* from xl up the column is shared by a fixed ratio: the player (with its tools) 3 parts, the transcript 2 */}
-        <section className="grid min-h-0 gap-2 rounded-xl border bg-card p-3 xl:grid-rows-[minmax(0,3fr)_minmax(6rem,2fr)]">
+      <div className="grid min-h-0 gap-3 xl:min-h-0 xl:flex-1 xl:grid-cols-[minmax(0,6fr)_minmax(0,5fr)] xl:grid-rows-1">
+        <section className="flex min-h-0 flex-col rounded-xl border bg-card p-3">
           {previewable ? (
             <SourcePlayer
               player={player}
@@ -181,7 +165,6 @@ export function ClipWorkspace({ project: p, clips }: { project: WorkspaceProject
               </span>
             </div>
           )}
-          <Transcript cues={p.cues} now={player.now} onPick={listenFrom} />
         </section>
 
         <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border bg-card">
@@ -189,6 +172,7 @@ export function ClipWorkspace({ project: p, clips }: { project: WorkspaceProject
             {(
               [
                 ["clips", "Kandidat clip", clips.length],
+                ["transcript", "Transkrip", p.cues.length],
                 ["results", "Hasil render", done.length],
               ] as const
             ).map(([id, label, n]) => (
@@ -203,16 +187,22 @@ export function ClipWorkspace({ project: p, clips }: { project: WorkspaceProject
                 {label} <span className="tabular-nums opacity-70">({n})</span>
               </button>
             ))}
-            <span className="ml-auto hidden pr-2 text-[11px] text-muted-foreground sm:block">{selected} dipilih untuk render</span>
+            {tab === "clips" ? <span className="ml-auto hidden pr-2 text-[11px] text-muted-foreground 2xl:block">{selected} dipilih untuk render</span> : null}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-3">
-            {tab === "clips" ? <ClipList clips={clips} onSeek={listenFrom} onEdit={setEditing} hasTranscript={!!p.engineId} /> : <Results clips={done} platform={CLIP_PLATFORM_LABEL[p.options.platforms[0]] ?? p.options.platforms[0]} hasCandidates={clips.length > 0} />}
-          </div>
+          {tab === "transcript" ? (
+            <Transcript cues={p.cues} now={player.now} onPick={listenFrom} />
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+              {tab === "clips" ? (
+                <ClipList projectId={p.id} clips={clips} onSeek={listenFrom} hasTranscript={!!p.engineId} picking={busy && p.stage === "pilih"} />
+              ) : (
+                <Results clips={done} platform={CLIP_PLATFORM_LABEL[p.options.platforms[0]] ?? p.options.platforms[0]} hasCandidates={clips.length > 0} />
+              )}
+            </div>
+          )}
         </section>
       </div>
 
-      {styling ? <StyleDialog p={p} clips={clips} done={done.length} onClose={() => setStyling(false)} /> : null}
-      {editing ? <ClipEditor key={editing.id} clip={editing} onClose={() => setEditing(null)} /> : null}
     </div>
   );
 }

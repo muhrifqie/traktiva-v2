@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { ChatGPTIcon } from "@/components/brand-icons";
 import { saveWriter, testWriter, writerSetup } from "./actions";
 import { ChatgptControls } from "./chatgpt-account";
+import { cliModels } from "@/lib/writer-models";
 
 type Setup = Awaited<ReturnType<typeof writerSetup>>;
 // what the owner picks; saved as WriterSettings (chatgpt = mode "auto", zai = an API preset with its own key)
@@ -26,7 +27,7 @@ function choiceOf(cur: Setup["current"]): Choice {
 /** Too-common errors explained in plain words (the raw message stays after it). */
 function explain(msg: string) {
   if (/subscription|billing|past due/i.test(msg))
-    return "Langganan Claude-mu sedang tidak bisa dipakai Claude Code (cek billing di claude.ai). Login Claude Desktop tidak bisa dipinjam aplikasi lain, jadi pakai Z.AI GLM atau API Anthropic dulu.";
+    return "Langganan Claude-mu sedang tidak bisa dipakai Claude Code (cek billing di claude.ai), atau Claude Code belum login. Jalankan “claude auth login” di terminal, lalu Tes lagi.";
   if (/insufficient balance|no resource package|recharge/i.test(msg))
     return "Saldo API habis atau belum ada paket. Punya GLM Coding Plan? Pilih jenis akun “GLM Coding Plan”, kuncinya sama.";
   if (/401|unauthorized|token expired|incorrect api key|invalid api key/i.test(msg)) return "Kunci/login ditolak (kedaluwarsa atau salah). Ganti kuncinya, atau login ulang agen itu di terminal.";
@@ -67,6 +68,10 @@ export function WriterCard({ initial, chatgpt }: { initial: Setup; chatgpt: { em
   const pick = (c: Choice) => {
     setChoice(c);
     setResult(null);
+    if (c.startsWith("cli:")) {
+      const models = cliModels(c.slice(4));
+      setCliModel((m) => (models.length && !models.some((x) => x.id === m) ? models[0].id : m));
+    }
     if (c === "zai" && !isZai(preset)) pickPreset("zai-coding");
     if (c === "api" && isZai(preset)) pickPreset("anthropic");
   };
@@ -153,10 +158,26 @@ export function WriterCard({ initial, chatgpt }: { initial: Setup; chatgpt: { em
 
         {choice === "gemini" && <p className="text-[11px] text-muted-foreground">Gemini menulis memakai akun Google aktif di atas. Tidak perlu pengaturan lain.</p>}
 
-        {cliId && (
+        {cliId && cliModels(cliId).length > 0 && (
+          <div className="space-y-2">
+            <p className="text-[11px] font-medium">Model</p>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="Model Claude Code">
+              {cliModels(cliId).map((m) => (
+                <button key={m.id} type="button" role="radio" aria-checked={cliModel === m.id} onClick={() => setCliModel(m.id)} className={card(cliModel === m.id)}>
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold">{m.label}</span>
+                    <span className="block truncate text-[11px] text-muted-foreground">{m.note}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-muted-foreground">Memakai login Claude di PC ini (langganan Pro/Max), bukan API key. Belum login? Jalankan <code className="rounded bg-muted px-1">claude auth login</code> di terminal.</p>
+          </div>
+        )}
+        {cliId && !cliModels(cliId).length && (
           <label className="grid max-w-sm gap-1 text-[11px] font-medium">
             Model (opsional)
-            <input className={field} value={cliModel} onChange={(e) => setCliModel(e.target.value)} maxLength={60} placeholder={cliId === "codex" ? "kosong = model default Codex" : "kosong = default · atau sonnet / opus / haiku"} />
+            <input className={field} value={cliModel} onChange={(e) => setCliModel(e.target.value)} maxLength={60} placeholder="kosong = model default agen ini" />
           </label>
         )}
 

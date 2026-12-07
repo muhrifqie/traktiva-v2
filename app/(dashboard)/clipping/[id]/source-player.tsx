@@ -38,7 +38,7 @@ const noFocus = (e: MouseEvent) => e.preventDefault();
 
 const tool = "flex h-8 items-center gap-1.5 rounded-lg border bg-background px-2.5 text-xs font-medium hover:bg-accent disabled:opacity-50";
 const marked = "border-primary/50 bg-primary/10 text-brand-light";
-const kbd = "rounded border bg-muted px-1 py-px font-mono text-[10px] text-muted-foreground";
+const kbd = "hidden rounded border bg-muted px-1 py-px font-mono text-[10px] text-muted-foreground 2xl:inline";
 
 function Timeline({
   duration,
@@ -66,6 +66,7 @@ function Timeline({
         ref={ref}
         role="slider"
         aria-label="Posisi video"
+        title="Klik atau geser untuk melompat"
         aria-valuemin={0}
         aria-valuemax={Math.round(duration)}
         aria-valuenow={Math.round(now)}
@@ -80,7 +81,7 @@ function Timeline({
         }}
         className="relative h-8 cursor-crosshair select-none touch-none"
       >
-        <div className="absolute inset-x-0 top-2.5 h-3 overflow-hidden rounded-full bg-muted">
+        <div className="absolute inset-x-0 top-2.5 h-3 overflow-hidden rounded-full bg-foreground/12">
           {clips.map((c) => (
             <div
               key={c.id}
@@ -129,7 +130,7 @@ function Timeline({
       </div>
       <div className="flex justify-between font-mono text-[10px] tabular-nums text-muted-foreground">
         <span>0:00</span>
-        <span>{has ? `terpilih ${clock(span.start)}–${clock(span.end)} · ${Math.round(span.end - span.start)} dtk` : "klik atau geser untuk melompat"}</span>
+        <span className="text-foreground">{has ? `${clock(now)} · terpilih ${clock(span.start)}–${clock(span.end)} (${Math.round(span.end - span.start)} dtk)` : clock(now)}</span>
         <span>{clock(duration)}</span>
       </div>
     </div>
@@ -190,7 +191,7 @@ export function SourcePlayer({
   });
 
   return (
-    <div className="flex min-h-0 flex-col gap-2">
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
       {/* the picture in its box: as wide as the column below xl; from xl up as tall as the room it is given, and 16:9 wide to match (so there are no bars) */}
       <div className="relative aspect-video max-h-[46vh] w-full shrink-0 overflow-hidden rounded-xl bg-black xl:max-h-none xl:min-h-0 xl:w-auto xl:max-w-full xl:flex-1 xl:self-center">
         <video
@@ -224,7 +225,7 @@ export function SourcePlayer({
         <button type="button" onMouseDown={noFocus} onClick={() => player.seek(now + 5)} aria-label="Maju 5 detik" title="Maju 5 detik (→)" className={`${tool} px-2`}>
           <ChevronRight className="size-4" />
         </button>
-        <span className="px-1.5 font-mono text-xs tabular-nums text-muted-foreground">
+        <span className="hidden px-1.5 font-mono text-xs tabular-nums text-muted-foreground 2xl:inline">
           {clock(now)}
           {duration ? ` / ${clock(duration)}` : ""}
         </span>

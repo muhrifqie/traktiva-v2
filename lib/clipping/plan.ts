@@ -50,6 +50,15 @@ const clean = (s: string | undefined, max: number, fallback = "") => applyRules(
 const overlaps = (c: { start: number; end: number }, have: { start: number; end: number }[]) =>
   have.some((h) => Math.min(c.end, h.end) - Math.max(c.start, h.start) > (c.end - c.start) / 2);
 
+/** The AI a project's jobs ask (its model pick, else Pengaturan's writer): a prompt in, the answer's text out. */
+export async function projectWriter(writer: string | undefined) {
+  const pick = writer ?? "default";
+  // Gemini (and the ChatGPT fallback) need a logged-in Google account; an API or a named writer does not
+  const own = pick === "default" ? ["cli", "api"].includes(getSettings().writer?.mode ?? "") : pick.startsWith("api:") || pick.startsWith("cli:");
+  const g = own ? null : await geminiAccount();
+  return (prompt: string) => (pick === "default" ? askWriter(g?.sessionKey ?? "", prompt) : askWriterAs(pick, prompt)).then((r) => r.text);
+}
+
 export async function planProject(id: number) {
   const p = await getClipProject(id);
   if (!p.transcript) throw new Error("Buat transkripnya dulu.");
@@ -58,16 +67,13 @@ export async function planProject(id: number) {
   const o = p.options;
   const parts = windows(cues);
   const perWindow = Math.ceil(o.maxClips / parts.length) + 1;
-  // Gemini (and the ChatGPT fallback) need a logged-in Google account; an API or a named writer does not
-  const pick = o.writer ?? "default";
-  const own = pick === "default" ? ["cli", "api"].includes(getSettings().writer?.mode ?? "") : pick.startsWith("api:") || pick.startsWith("cli:");
-  const g = own ? null : await geminiAccount();
-  const ask = (prompt: string) => (pick === "default" ? askWriter(g?.sessionKey ?? "", prompt) : askWriterAs(pick, prompt)).then((r) => r.text);
+  const ask = await projectWriter(o.writer);
   const rules = writingRules();
   const banned = [...PLATFORM_REPLACE, ...rules.replace].map((x) => `"${x.from}"`);
   const lang = o.language === "id" ? "in Indonesian" : "in the language of the transcript";
 
   const picks: PickT[] = [];
+  let failure = "";
   for (const [i, part] of parts.entries()) {
     throwIfCancelled();
     await setClipProgress(id, `AI membaca bagian ${i + 1} dari ${parts.length}…`);
@@ -81,10 +87,23 @@ Return ONLY JSON: [{"start": <a transcript time>, "end": <a transcript time>, "t
 - Never write or say ${banned.join(", ")}; the call to action is to check the cart under the video.
 - End every caption with that call to action (e.g. "${rules.cta}").
 - ${PLATFORM_NOTES}`;
-    const list = extractJson<unknown>(await ask(prompt));
-    const parsed = z.array(Pick).safeParse(list);
-    if (parsed.success) picks.push(...parsed.data);
+    // an answer that is not the asked JSON gets one more try; a part that still fails is skipped, not the whole project
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const parsed = z.array(Pick).safeParse(extractJson<unknown>(await ask(prompt)));
+        if (parsed.success) {
+          picks.push(...parsed.data);
+          break;
+        }
+        failure = "jawaban AI tidak bisa dibaca";
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
+      }
+      throwIfCancelled();
+      if (attempt === 1) await setClipProgress(id, `AI mencoba lagi bagian ${i + 1} dari ${parts.length}…`);
+    }
   }
+  if (!picks.length && failure) throw new Error(`AI gagal memilih clip: ${failure.slice(0, 200)}`);
 
   const duration = p.duration ?? cues.at(-1)!.end;
   const have = await listClips(id);

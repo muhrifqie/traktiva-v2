@@ -5,6 +5,7 @@ import path from "node:path";
 import { DATA_DIR } from "@/lib/db";
 import { remoteFlag } from "@/lib/server-info";
 import type { EditTemplate } from "@/lib/edit";
+import type { ClipPreset } from "@/lib/clipping/shared";
 import { DEFAULT_WRITING, type WritingRules } from "@/lib/writing";
 import { DEFAULT_SETTINGS as EDITOR_DEFAULTS, type EditorSettings } from "@/lib/youtube-editor-config";
 
@@ -57,7 +58,7 @@ export type WriterSettings = {
   cli?: { id: string; model?: string };
   api?: { preset: string; baseUrl: string; model: string; apiKey?: string /* secret */; apiKeyEnv?: string };
 };
-type Settings = { activeAccountId?: number | null /* social account shown in the sidebar */; myConcepts?: MyConcept[]; voice: VoiceSettings; editTemplates?: EditTemplate[]; chatgpt?: ChatgptSettings | null; writer?: WriterSettings; writing?: WritingRules; youtubeUpload?: Partial<YouTubeUploadDefaults>; youtubeUploadByAccount?: Record<string, YouTubeUploadDefaults>; calendarSources?: Record<string, string>; youtubeEditor?: Partial<EditorSettings>; youtubeEditorPresets?: EditorPreset[] };
+type Settings = { activeAccountId?: number | null /* social account shown in the sidebar */; myConcepts?: MyConcept[]; voice: VoiceSettings; editTemplates?: EditTemplate[]; chatgpt?: ChatgptSettings | null; writer?: WriterSettings; writing?: WritingRules; youtubeUpload?: Partial<YouTubeUploadDefaults>; youtubeUploadByAccount?: Record<string, YouTubeUploadDefaults>; calendarSources?: Record<string, string>; youtubeEditor?: Partial<EditorSettings>; youtubeEditorPresets?: EditorPreset[]; clipPresets?: ClipPreset[]; pexelsKey?: string /* secret: free stock footage for AI B-roll */ };
 const DEFAULTS: Settings = { voice: { provider: "flow" } };
 const FILE = path.join(/* turbopackIgnore: true */ DATA_DIR, "settings.json");
 

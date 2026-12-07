@@ -1,25 +1,26 @@
 "use client";
 
-import { useTransition } from "react";
-import { ArrowRight, Captions, Check, Clapperboard, Loader2, Palette, RotateCcw, Sparkles, Square, Wand2, type LucideIcon } from "lucide-react";
+import { Fragment, useTransition } from "react";
+import Link from "next/link";
+import { Captions, Check, Clapperboard, Eye, Loader2, MoreHorizontal, Pencil, RotateCcw, SpellCheck, Square, Wand2, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { confirmDialog } from "@/components/confirm-dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { STAGE_LABEL, type ClipStage } from "@/lib/clipping/shared";
-import { clipStyleOf, styleSummary } from "@/lib/clipping/text";
 import { cancelStage, startStage } from "../actions";
 import { elapsed } from "../parts";
 import type { ClipView, WorkspaceProject } from "../types";
-import { WriterPicker } from "./writer-picker";
+import { WriterMenu, writerLabel } from "./writer-picker";
 
-// One bar for the three things a project goes through (Transkrip → Pilih clip → Render): each with its state, and
-// to the right what the next step needs (the model, the video style, the button). The step that makes sense to do
-// next is the filled one; while one runs, its tile says what it is doing and the button becomes "Batalkan".
+// The project in one bar: its three steps (Transkrip → Pilih clip → Render), each a word and a number, and one
+// button that always names the next thing to do. "Edit clip" opens the clip editor; what is needed now and then
+// (the AI that picks, picking again, a new transcript) waits in "⋯". While a step runs, it says what it is doing and
+// for how long, and the button becomes "Batalkan".
 
-const btn = "flex h-8 shrink-0 items-center gap-1.5 rounded-lg border bg-background px-2.5 text-xs font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50";
-const primary = "border-transparent bg-primary text-primary-foreground hover:bg-primary/90";
-const quiet = "grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40";
+const btn = "flex h-8 shrink-0 items-center gap-1.5 rounded-lg border bg-background px-3 text-xs font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50";
+const primary = "flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60";
 
-export function Pipeline({ p, clips, cues, now, pending, note, onStyle, onRender }: { p: WorkspaceProject; clips: ClipView[]; cues: number; now: number; pending: boolean; note: string | null; onStyle: () => void; onRender: () => void }) {
+export function Pipeline({ p, clips, cues, now, pending, note, onRender, onResults }: { p: WorkspaceProject; clips: ClipView[]; cues: number; now: number; pending: boolean; note: string | null; onRender: () => void; onResults: () => void }) {
   const [, start] = useTransition();
   const go = (stage: ClipStage) =>
     start(async () => {
@@ -41,85 +42,98 @@ export function Pipeline({ p, clips, cues, now, pending, note, onStyle, onRender
       }
     });
   };
+  const again = async (stage: "pilih" | "transkrip" | "koreksi") => {
+    const ask =
+      stage === "pilih"
+        ? { title: "Pilih clip lagi dengan AI?", description: `AI menambah kandidat baru (${writerLabel(p.writer)}). Clip yang sudah ada tidak dihapus.`, confirmLabel: "Pilih lagi" }
+        : stage === "koreksi"
+          ? { title: "Koreksi subtitle dengan AI?", description: `AI (${writerLabel(p.writer)}) membetulkan nama, istilah, dan ejaan di seluruh transkrip; waktunya tetap. Daftar nama penting bisa diisi di editor clip → Subtitle.`, confirmLabel: "Koreksi" }
+          : { title: "Buat ulang transkrip?", description: "Transkrip dibuat lagi dari awal (lalu dikoreksi AI). Clip yang sudah ada tidak dihapus.", confirmLabel: "Buat ulang" };
+    if (await confirmDialog(ask)) go(stage);
+  };
 
   const running = p.status === "running";
+  const hasText = !!p.engineId;
   const toRender = clips.filter((c) => c.selected && c.status !== "done").length;
+  const selected = clips.filter((c) => c.selected).length;
   const done = clips.filter((c) => c.status === "done").length;
-  const ai = clips.filter((c) => c.origin === "ai").length;
-  const next: ClipStage | null = !p.engineId ? "transkrip" : !clips.length ? "pilih" : toRender ? "render" : null;
-  const steps: { stage: ClipStage; icon: LucideIcon; title: string; sub: string; done: boolean }[] = [
-    { stage: "transkrip", icon: Captions, title: "Transkrip", done: !!p.engineId, sub: p.engineId ? `${cues} baris siap` : "Belum dibuat" },
-    { stage: "pilih", icon: Sparkles, title: "Pilih clip", done: clips.length > 0, sub: clips.length ? `${clips.length} kandidat${ai ? ` · ${ai} dari AI` : ""}` : "Belum ada" },
-    {
-      stage: "render",
-      icon: Clapperboard,
-      title: "Render",
-      done: clips.length > 0 && done === clips.length,
-      sub: clips.length ? `${toRender} menunggu · ${done} jadi` : "Belum ada clip",
-    },
+  const next: ClipStage | "hasil" = !hasText ? "transkrip" : !clips.length ? "pilih" : toRender ? "render" : "hasil";
+
+  const steps: { stage: ClipStage; title: string; sub: string; done: boolean }[] = [
+    { stage: "transkrip", title: "Transkrip", done: hasText, sub: hasText ? `${cues} baris` : "belum" },
+    { stage: "pilih", title: "Pilih clip", done: clips.length > 0, sub: clips.length ? `${clips.length} clip` : "belum" },
+    { stage: "render", title: "Render", done: selected > 0 && toRender === 0, sub: clips.length ? `${done}/${selected} jadi` : "belum" },
   ];
+  const action: Record<typeof next, { icon: LucideIcon; label: string; run: () => void; off?: boolean }> = {
+    transkrip: { icon: Captions, label: "Buat transkrip", run: () => go("transkrip") },
+    pilih: { icon: Wand2, label: "Pilih clip dengan AI", run: () => go("pilih") },
+    render: { icon: Clapperboard, label: note ?? `Render ${toRender} clip`, run: onRender, off: !!note },
+    hasil: { icon: Eye, label: "Lihat hasil", run: onResults },
+  };
+  const a = action[next];
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2">
-      <ol className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label="Langkah proyek">
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border bg-card px-3 py-2">
+      <ol className="flex min-w-0 flex-1 items-center gap-2" aria-label="Langkah proyek">
         {steps.map((s, i) => {
-          const on = running && p.stage === s.stage;
+          const on = running && (p.stage === s.stage || (s.stage === "transkrip" && p.stage === "koreksi") || (s.stage === "pilih" && p.stage === "broll")); // correction and B-roll show on the step they belong to
+          const isNext = !running && next === s.stage;
           return (
-            <li key={s.stage} className="flex min-w-0 items-center gap-1.5">
-              {i > 0 ? <ArrowRight className="size-3.5 shrink-0 text-muted-foreground/60" /> : null}
-              <div className={`flex min-w-0 items-center gap-2 rounded-xl border bg-card px-2.5 py-1.5 ${on ? "border-status-progress/50" : ""}`}>
-                <span className={`grid size-6 shrink-0 place-items-center rounded-full ${s.done ? "bg-status-ok/15 text-status-ok" : on ? "bg-primary/15 text-brand-light" : "bg-muted text-muted-foreground"}`}>
-                  {on ? <Loader2 className="size-3.5 animate-spin" /> : s.done ? <Check className="size-3.5" /> : <s.icon className="size-3.5" />}
+            <Fragment key={s.stage}>
+              {i > 0 ? <li aria-hidden className={`h-px w-4 shrink-0 sm:w-6 ${steps[i - 1].done ? "bg-status-ok/50" : "bg-border"}`} /> : null}
+              <li className={`flex min-w-0 items-center gap-2 ${on ? "flex-1" : "shrink-0"}`} aria-current={on || isNext ? "step" : undefined}>
+                <span
+                  className={`grid size-5 shrink-0 place-items-center rounded-full text-[10px] font-semibold ${
+                    on ? "bg-primary/15 text-brand-light" : s.done ? "bg-status-ok/15 text-status-ok" : isNext ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {on ? <Loader2 className="size-3 animate-spin" /> : s.done ? <Check className="size-3" /> : i + 1}
                 </span>
-                <span className="min-w-0 truncate text-xs leading-tight">
-                  <span className="font-medium">{s.title}</span>
-                  {/* while it runs: what it is doing and for how long (the stage wrote its start into updated_at) */}
+                <span className="min-w-0 truncate text-xs">
+                  <span className={s.done || on || isNext ? "font-medium" : "text-muted-foreground"}>{s.title}</span>{" "}
                   <span className="text-muted-foreground">
-                    {" · "}
                     {on ? [p.progress ?? `${STAGE_LABEL[s.stage]}…`, p.startedAt ? elapsed(now - p.startedAt / 1000) : ""].filter(Boolean).join(" · ") : s.sub}
                   </span>
                 </span>
-                {s.stage === "transkrip" && p.engineId && !running ? (
-                  <button type="button" disabled={pending} onClick={() => go("transkrip")} title="Buat ulang transkrip dari awal" className={quiet}>
-                    <RotateCcw className="size-3.5" />
-                  </button>
-                ) : null}
-              </div>
-            </li>
+              </li>
+            </Fragment>
           );
         })}
       </ol>
 
-      <div className="ml-auto flex flex-wrap items-center gap-2">
-        <WriterPicker projectId={p.id} value={p.writer} disabled={running || pending || !p.engineId} />
-        <button type="button" disabled={running || pending || !clips.length} onClick={onStyle} title="Gaya video clip" className={btn}>
-          <Palette className="size-3.5" /> Gaya video
-          <span className="hidden max-w-40 truncate text-[11px] font-normal text-muted-foreground xl:inline">
-            {styleSummary(clipStyleOf(p.options))}
-          </span>
-        </button>
+      <div className="ml-auto flex items-center gap-2">
+        {clips.length ? (
+          <Link href={`/clipping/${p.id}/clip/${(clips.find((c) => c.selected) ?? clips[0]).id}`} title="Atur gambar, judul, subtitle, dan potongan tiap clip" className={btn}>
+            <Pencil className="size-3.5" /> Edit clip
+          </Link>
+        ) : null}
         {running ? (
           <button type="button" onClick={() => void stop()} className={`${btn} border-destructive/40 text-destructive hover:bg-destructive/10`}>
             <Square className="size-3" /> Batalkan
           </button>
         ) : (
-          <>
-            {p.engineId ? (
-              <button type="button" disabled={pending || !p.engineId} onClick={() => go("pilih")} className={`${btn} ${next === "pilih" ? primary : ""}`}>
-                <Wand2 className="size-3.5" /> {clips.length ? "Pilih lagi dengan AI" : "Pilih dengan AI"}
-              </button>
-            ) : null}
-            {clips.length ? (
-              <button type="button" disabled={pending || !!note || !toRender} title={!toRender ? "Semua clip terpilih sudah dirender" : undefined} onClick={onRender} className={`${btn} ${next === "render" ? primary : ""}`}>
-                <Clapperboard className="size-3.5" /> {note ? <Loader2 className="size-3 animate-spin" /> : null} {note ?? (toRender ? `Render ${toRender} clip` : "Sudah dirender")}
-              </button>
-            ) : (
-              <button type="button" disabled={pending} onClick={() => go("transkrip")} className={`${btn} ${primary}`}>
-                <Captions className="size-3.5" /> Buat transkrip
-              </button>
-            )}
-          </>
+          <button type="button" disabled={pending || a.off} onClick={a.run} title={next === "pilih" ? `AI: ${writerLabel(p.writer)} (ganti di menu ⋯)` : undefined} className={next === "hasil" ? btn : primary}>
+            {a.off ? <Loader2 className="size-3.5 animate-spin" /> : <a.icon className="size-3.5" />} {a.label}
+          </button>
         )}
+        <DropdownMenu>
+          <DropdownMenuTrigger aria-label="Pilihan lain" className={`${btn} px-2`}>
+            <MoreHorizontal className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-60">
+            <WriterMenu projectId={p.id} value={p.writer} disabled={running || pending} />
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={running || pending || !hasText || !clips.length} onClick={() => void again("pilih")}>
+              <Wand2 className="size-4" /> Pilih clip lagi dengan AI
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={running || pending || !hasText} onClick={() => void again("koreksi")}>
+              <SpellCheck className="size-4" /> Koreksi subtitle dengan AI
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={running || pending || !hasText} onClick={() => void again("transkrip")}>
+              <RotateCcw className="size-4" /> Buat ulang transkrip
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );

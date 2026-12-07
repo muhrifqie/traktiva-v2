@@ -6,12 +6,13 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import {
   createClipProject, deleteClipProject as removeProject, deleteClip as removeClip, getClipProject, insertClip, listClips, openClipFolder,
-  setClipStyle as saveClipStyle, setClipWriter as saveClipWriter, updateClip as editClip,
+  setClipStyle as saveClipStyle, setClipWriter as saveClipWriter, setCueText, setClipEdit, importBrollFile, setOwnClipStyle, styleAllClips, updateClip as editClip,
 } from "@/lib/clipping/projects";
 import { CLIP_ENGINE_MISSING, beginStage, clipEngine, enginePython, runClipJob } from "@/lib/clipping/engine";
 import { assertWriter, writerChoices as loadWriterChoices, WRITER_PICK } from "@/lib/writer";
-import { CLIP_LAYOUTS, CLIP_PLATFORMS, CLIP_STAGES, videoIdOf, youTubeThumb, type ClipStage } from "@/lib/clipping/shared";
-import { clipStyleOf } from "@/lib/clipping/text";
+import { BROLL_SOURCES, CLIP_LAYOUTS, CLIP_PLATFORMS, CLIP_STAGES, PIC_ZOOM, videoIdOf, youTubeThumb, type ClipPreset, type ClipStage } from "@/lib/clipping/shared";
+import { getSettings, updateSettings } from "@/lib/settings";
+import { clipStyleFor, hasClipText } from "@/lib/clipping/text";
 import { CAPTION_ANIMS, CAPTION_FONTS, CAPTION_PRESETS } from "@/lib/edit";
 import { db } from "@/lib/db";
 import { clipProjects } from "@/lib/db/schema";
@@ -50,8 +51,12 @@ const Style = z.object({
   layout: z.enum(CLIP_LAYOUTS.map((x) => x.id)),
   focus: z.number().min(0).max(100),
   resolution: z.union([z.literal(1080), z.literal(720)]),
+  pic: z.object({ x: z.number().min(-1).max(2), y: z.number().min(-1).max(2), zoom: z.number().min(PIC_ZOOM[0]).max(PIC_ZOOM[1]) }).optional(),
+  volume: z.number().min(0).max(2).optional(),
   title: Text.extend({ sec: z.number().min(0.5).max(30) }),
   subtitle: Text.extend({ words: z.number().int().min(1).max(8) }),
+  mark: Text.extend({ text: z.string().trim().max(40, "Watermark maksimal 40 karakter") }).optional(),
+  bar: z.object({ on: z.boolean(), color: Hex, top: z.boolean(), size: z.number().min(0.002).max(0.03) }).optional(),
 });
 
 /** One still of a clip's text, as the page drew it. */
@@ -76,6 +81,8 @@ const Options = z
     language: z.enum(["auto", "id"]),
     writer: z.string().regex(WRITER_PICK).optional(),
     style: Style.optional(),
+    glossary: z.string().trim().max(600, "Daftar nama maksimal 600 karakter").optional(),
+    about: z.string().trim().max(400).optional(),
   })
   .refine((o) => o.maxSec > o.minSec, "Durasi maksimal harus lebih besar dari minimal");
 
@@ -212,6 +219,116 @@ export async function setClipStyle(id: number, style: unknown) {
   refresh(pid);
 }
 
+/** One clip's own look from the clip editor; null = follow the project's style again. */
+export async function setClipOwnStyle(clipId: number, style: unknown) {
+  refresh(await setOwnClipStyle(parse(Id, clipId), style === null ? null : parse(Style, style)));
+}
+
+const Edit = z.object({
+  parts: z
+    .array(z.object({ start: z.number().min(0), end: z.number().positive(), join: z.object({ kind: z.enum(["cut", "j", "l"]), sec: z.number().min(0).max(3) }) }))
+    .max(10, "Maksimal 10 bagian per clip")
+    .optional(),
+  broll: z
+    .array(
+      z.object({
+        id: z.string().regex(/^[\w-]{1,20}$/),
+        at: z.number().min(0),
+        dur: z.number().min(0.2).max(600),
+        file: z.string().max(400).nullable(),
+        image: z.boolean(),
+        from: z.number().min(0),
+        zoom: z.number().min(0.5).max(3),
+        auto: z.boolean().optional(),
+        credit: z.string().max(200).optional(),
+      }),
+    )
+    .max(30, "Maksimal 30 B-roll per clip")
+    .optional(),
+});
+
+/** What a clip is made of: more A-roll parts (with J/L-cuts) and B-roll. */
+export async function setClipEditOf(clipId: number, edit: unknown) {
+  refresh(await setClipEdit(parse(Id, clipId), parse(Edit, edit)));
+}
+
+/** Let the project's AI find B-roll for these clips, from the ticked sources (a background stage, like a render). */
+export async function startAutoBroll(id: number, clipIds: unknown, sources: unknown) {
+  const pid = parse(Id, id);
+  const list = parse(z.array(Id).min(1, "Pilih clip dulu.").max(50), clipIds);
+  const from = parse(z.array(z.enum(BROLL_SOURCES.map((s) => s.id))).min(1, "Centang minimal satu sumber B-roll."), sources);
+  if (from.includes("stock") && from.length === 1 && !getSettings().pexelsKey) throw new Error("Isi kunci API Pexels dulu untuk memakai stok gratis.");
+  const p = await getClipProject(pid);
+  if (p.status === "running") throw new Error("Proyek sedang diproses. Tunggu selesai, atau batalkan dulu.");
+  await db.update(clipProjects).set({ options: { ...p.options, brollJob: { clips: list, sources: from } } }).where(eq(clipProjects.id, pid));
+  await startStage(pid, "broll");
+}
+
+/** The owner's free Pexels key (stock footage for AI B-roll); empty removes it. Only whether one is saved goes back to the page. */
+export async function setPexelsKey(key: unknown) {
+  const k = parse(z.string().trim().max(120), key);
+  if (k) {
+    const res = await fetch("https://api.pexels.com/videos/search?query=city&per_page=1", { headers: { authorization: k }, signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    if (!res?.ok) throw new Error(res && (res.status === 401 || res.status === 403) ? "Kunci API Pexels ditolak. Salin lagi dari pexels.com/api." : "Pexels tidak bisa dihubungi. Cek koneksi internet.");
+  }
+  updateSettings({ pexelsKey: k || undefined });
+  return !!k;
+}
+
+export async function hasPexelsKey() {
+  return !!getSettings().pexelsKey;
+}
+
+/** A video or a picture from this PC, brought into the project for B-roll. */
+export async function addBrollFile(id: number, file: unknown) {
+  return importBrollFile(parse(Id, id), parse(z.string().trim().min(1, "Pilih file dulu.").max(1000), file));
+}
+
+/** Names and terms the AI correction must spell exactly (one project). */
+export async function setClipGlossary(id: number, text: unknown) {
+  const pid = parse(Id, id);
+  const glossary = parse(z.string().trim().max(600, "Daftar nama maksimal 600 karakter"), text);
+  const p = await getClipProject(pid);
+  await db.update(clipProjects).set({ options: { ...p.options, glossary: glossary || undefined } }).where(eq(clipProjects.id, pid));
+  refresh(pid);
+}
+
+const PresetName = z.string().trim().min(1, "Isi nama preset.").max(40, "Nama preset maksimal 40 karakter");
+
+/** The saved looks, for every project on this PC. */
+export async function clipPresets(): Promise<ClipPreset[]> {
+  return getSettings().clipPresets ?? [];
+}
+
+/** Save a look under a name (a preset with the same name is replaced). Where a clip's picture sits is not part of it. */
+export async function saveClipPreset(name: unknown, style: unknown) {
+  const n = parse(PresetName, name);
+  const { pic: _pic, ...rest } = parse(Style, style); // eslint-disable-line @typescript-eslint/no-unused-vars -- the picture's place belongs to one clip
+  const list = (getSettings().clipPresets ?? []).filter((x) => x.name.toLowerCase() !== n.toLowerCase());
+  const preset: ClipPreset = { id: Math.random().toString(36).slice(2, 10), name: n, style: rest };
+  updateSettings({ clipPresets: [...list, preset].slice(-50) });
+  return preset;
+}
+
+export async function deleteClipPreset(id: unknown) {
+  const pid = parse(z.string().max(20), id);
+  updateSettings({ clipPresets: (getSettings().clipPresets ?? []).filter((x) => x.id !== pid) });
+}
+
+/** Fix the words of one transcript line (index = its place in the transcript). */
+export async function fixCue(id: number, index: number, text: unknown) {
+  const pid = parse(Id, id);
+  await setCueText(pid, parse(z.number().int().min(0).max(100000), index), parse(z.string().trim().min(1, "Teks subtitle tidak boleh kosong.").max(500, "Teks terlalu panjang."), text));
+  refresh(pid);
+}
+
+/** "Terapkan ke semua clip": this look for every clip of the project. */
+export async function applyStyleToAll(id: number, style: unknown) {
+  const pid = parse(Id, id);
+  await styleAllClips(pid, parse(Style, style));
+  refresh(pid);
+}
+
 /** The page has drawn a clip's text (the hook card and captions); keep it for the render. */
 export async function saveClipText(id: number, clipId: number, overlays: unknown) {
   const [pid, cid] = [parse(Id, id), parse(Id, clipId)];
@@ -236,20 +353,27 @@ export async function startStage(id: number, stage: ClipStage) {
   if (stage === "render" && !clips.some((c) => c.selected && c.status !== "done")) throw new Error("Tidak ada clip terpilih untuk dirender.");
   if (stage === "render") {
     // the text is drawn by the page and kept on disk before the render starts (the job must not need the page)
-    const style = clipStyleOf(p.options);
-    if (style.title.on || style.subtitle.on) {
-      const { readClipText } = await import("@/lib/clipping/burn");
-      for (const c of clips) if (c.selected && c.status !== "done" && !(await readClipText(p.folder, c.id))) throw new Error("Teks clip belum digambar. Muat ulang halaman ini, lalu klik Render lagi.");
+    const { readClipText } = await import("@/lib/clipping/burn");
+    for (const c of clips) {
+      const style = clipStyleFor(p.options, c);
+      if (c.selected && c.status !== "done" && hasClipText(style) && !(await readClipText(p.folder, c.id))) throw new Error("Teks clip belum digambar. Muat ulang halaman ini, lalu klik Render lagi.");
     }
   }
-  if (stage === "pilih") await assertWriter(p.options.writer ?? "default"); // refuse a model that is not connected now, before the job starts
+  if (stage === "pilih" || stage === "koreksi" || stage === "broll") await assertWriter(p.options.writer ?? "default"); // refuse a model that is not connected now, before the job starts
   await beginStage(pid, stage);
   void (async () => {
     const { beginJob, inJob } = await import("@/lib/jobs");
     const run =
       stage === "transkrip"
         ? (await import("@/lib/clipping/ingest")).transcribeProject
-        : stage === "pilih"
+        : stage === "broll"
+          ? (await import("@/lib/clipping/broll-ai")).autoBroll
+          : stage === "koreksi"
+          ? async (id: number) => {
+              await (await import("@/lib/clipping/fix")).fixTranscript(id);
+              await (await import("@/lib/clipping/projects")).settleClipProject(id);
+            }
+          : stage === "pilih"
           ? (await import("@/lib/clipping/plan")).planProject
           : (await import("@/lib/clipping/render")).renderProject;
     beginJob(pid);

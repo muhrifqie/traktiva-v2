@@ -18,3 +18,12 @@ export function parseSrt(srt: string): Cue[] {
   }
   return cues;
 }
+
+const stamp = (t: number) => {
+  const ms = Math.round(Math.max(0, t) * 1000);
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
+};
+
+/** Cues → an SRT file (what parseSrt reads back). */
+export const toSrt = (cues: Cue[]) => cues.map((c, i) => `${i + 1}\n${stamp(c.start)} --> ${stamp(c.end)}\n${c.text}`).join("\n\n") + "\n";

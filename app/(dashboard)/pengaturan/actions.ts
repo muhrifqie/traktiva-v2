@@ -222,7 +222,7 @@ export async function saveWritingRules(input: z.input<typeof Writing>) {
 
 const WriterInput = z.object({
   mode: z.enum(["auto", "cli", "api", "gemini"]),
-  cli: z.object({ id: z.string().regex(/^[\w.-]{1,40}$/), model: z.string().trim().max(60).optional() }).optional(),
+  cli: z.object({ id: z.string().regex(/^[\w.-]{1,40}$/), model: z.string().trim().regex(/^[\w.:[\]-]{0,60}$/, "Nama model tidak valid.").optional() }).optional(),
   api: z
     .object({
       preset: z.string().max(30),

@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld("desktop", {
   platform: process.platform,
   /** Pick a video on this PC with the OS file picker; resolves to its path, or null when cancelled. */
   pickVideoFile: () => ipcRenderer.invoke("dialog:open-video"),
+  /** Pick a video or a picture (Clipping B-roll); resolves to its path, or null when cancelled. */
+  pickMediaFile: () => ipcRenderer.invoke("dialog:open-media"),
   /** Release this PC's license slot and enter another key (packaged app only). */
   changeLicense: () => ipcRenderer.invoke("license:change"),
   /** Renew the license session now (fresh plan, banners, settings). */

@@ -266,6 +266,15 @@ function setupWindowControls(win) {
     });
     return r.canceled ? null : (r.filePaths[0] ?? null);
   }));
+  // Clipping B-roll: a video or a picture to lay over a clip
+  ipcMain.handle("dialog:open-media", own(async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: "Pilih video atau gambar",
+      properties: ["openFile"],
+      filters: [{ name: "Video atau gambar", extensions: ["mp4", "webm", "mov", "mkv", "jpg", "jpeg", "png", "webp"] }],
+    });
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  }));
 
   wc.on("before-input-event", (event, input) => {
     if (input.type === "keyDown" && input.key === "F11") {

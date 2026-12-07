@@ -14,7 +14,7 @@ const run = promisify(execFile);
 const ASSET = process.platform === "win32" ? "yt-dlp.exe" : process.platform === "darwin" ? "yt-dlp_macos" : "yt-dlp_linux";
 const BIN = path.join(/* turbopackIgnore: true */ DATA_DIR, "bin", ASSET);
 
-async function ytdlp() {
+export async function ytdlp() {
   if (fs.existsSync(BIN)) return BIN;
   fs.mkdirSync(path.dirname(BIN), { recursive: true });
   const res = await fetch(`https://github.com/yt-dlp/yt-dlp/releases/latest/download/${ASSET}`);

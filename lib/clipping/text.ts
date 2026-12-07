@@ -1,5 +1,5 @@
 import { CAPTION_LOOKS, DEFAULT_CAPTION_STYLE, DEFAULT_SAFE, SAFE_PRESETS, autoCaptions, drawCaption, wordTimes, type CaptionStyle, type Layer, type SafeArea } from "@/lib/edit";
-import { CLIP_LAYOUTS, type ClipStyle, type ClipText } from "@/lib/clipping/shared";
+import { CLIP_LAYOUTS, clipLength, clipTimeline, pictureBox, type ClipEdit, type ClipStyle, type ClipText } from "@/lib/clipping/shared";
 import type { Cue } from "@/lib/clipping/srt";
 
 // The text drawn over a clip — its hook card and the captions — with the Studio editor's caption engine (lib/edit.ts):
@@ -10,13 +10,27 @@ import type { Cue } from "@/lib/clipping/srt";
 const looks = (ids: string[], y: number) =>
   ids.flatMap((id) => {
     const l = CAPTION_LOOKS.find((x) => x.id === id);
-    return l ? [{ id, label: l.label, use: l.use, style: { ...DEFAULT_CAPTION_STYLE, ...l.style, y } satisfies CaptionStyle }] : [];
+    // still by default: an entrance (and exit) is picked on its own and kept when the look changes
+    return l ? [{ id, label: l.label, use: l.use, style: { ...DEFAULT_CAPTION_STYLE, ...l.style, y, anim: "none", out: false } satisfies CaptionStyle }] : [];
   });
 
+/** Every look, the ones that suit the job first. */
+const ordered = (first: string[]) => [...first, ...CAPTION_LOOKS.map((l) => l.id).filter((id) => !first.includes(id))];
 /** Ready-made looks for the hook card (each sits near the top of the clip). */
-export const TITLE_LOOKS = looks(["hook", "bold", "promo", "urgent", "malam", "santai", "elegan", "bersih"], 0.17);
+export const TITLE_LOOKS = looks(ordered(["hook", "bold", "komik", "kartun", "film", "horor", "mewah", "motivasi", "retro", "jalanan", "promo", "urgent", "malam", "gaming"]), 0.17);
 /** Ready-made looks for the captions (each sits in the lower third). */
-export const SUBTITLE_LOOKS = looks(["karaoke", "review", "bersih", "estetik", "promo", "malam", "santai", "bold"], 0.72);
+export const SUBTITLE_LOOKS = looks(ordered(["karaoke", "review", "podcast", "sinetron", "kartun", "gaming", "beritatv", "bersih", "estetik", "pastel", "coretan", "santai"]), 0.72);
+
+/** The watermark's own look: small and quiet, under the hook card (the top belongs to the hook). */
+export const DEFAULT_MARK: NonNullable<ClipStyle["mark"]> = {
+  on: false,
+  text: "",
+  look: "mark",
+  style: { ...DEFAULT_CAPTION_STYLE, preset: "minimal", font: "jakarta", size: 0.034, x: 0.5, y: 0.36, upper: false, anim: "none", out: false, karaoke: false, color: "#ffffff", shadow: 0.6, stroke: null },
+};
+
+/** Does this clip carry any drawn text (the stills the render burns in)? */
+export const hasClipText = (s: ClipStyle) => s.title.on || s.subtitle.on || (!!s.mark?.on && !!s.mark.text.trim());
 
 export const DEFAULT_CLIP_STYLE: ClipStyle = {
   layout: "crop",
@@ -35,6 +49,7 @@ export function clipStyleOf(o: { style?: ClipStyle }): ClipStyle {
     ...s,
     title: { ...DEFAULT_CLIP_STYLE.title, ...s.title, style: { ...DEFAULT_CAPTION_STYLE, ...s.title.style } },
     subtitle: { ...DEFAULT_CLIP_STYLE.subtitle, ...s.subtitle, style: { ...DEFAULT_CAPTION_STYLE, ...s.subtitle.style } },
+    mark: s.mark ? { ...DEFAULT_MARK, ...s.mark, style: { ...DEFAULT_MARK.style, ...s.mark.style } } : undefined,
   };
 }
 
@@ -47,13 +62,18 @@ const labelOf = (list: readonly { id: string; label: string }[], id: string) => 
 export const styleSummary = (s: ClipStyle) =>
   [labelOf(CLIP_LAYOUTS, s.layout), s.title.on ? "Judul " + labelOf(TITLE_LOOKS, s.title.look) : "Tanpa judul", s.subtitle.on ? labelOf(SUBTITLE_LOOKS, s.subtitle.look) : "Tanpa subtitle", s.resolution].join(" · ");
 
-export type ClipSpan = { start: number; end: number };
+export type ClipSpan = { start: number; end: number; edit?: ClipEdit | null };
 
-/** The transcript of one clip in the clip's own time, cut into captions of at most `words` words. */
+/** The transcript of one clip in the clip's own time (following its sound: J/L cuts included), cut into captions of at most `words` words. */
 export function clipCaptions(cues: Cue[], clip: ClipSpan, words: number) {
-  const inside = cues
-    .filter((c) => c.end > clip.start + 0.05 && c.start < clip.end - 0.05)
-    .map((c) => ({ start: Math.max(0, c.start - clip.start), dur: Math.min(c.end, clip.end) - Math.max(c.start, clip.start), text: c.text }));
+  const inside = clipTimeline(clip).audio.flatMap((a) =>
+    cues
+      .filter((c) => c.end > a.src + 0.05 && c.start < a.src + a.dur - 0.05)
+      .map((c) => {
+        const from = Math.max(c.start, a.src), to = Math.min(c.end, a.src + a.dur);
+        return { start: a.at + (from - a.src), dur: to - from, text: c.text };
+      }),
+  );
   return autoCaptions(inside, words);
 }
 
@@ -71,30 +91,35 @@ export function clipLayers(clip: ClipSpan & { hook: string }, cues: Cue[], style
     for (let i = 0; i < t.length - 1; i++)
       out.push({ id, kind: "caption", start: t[i], end: t[i + 1], anim: i === 0 ? st.anim : "none", out: st.out && i === t.length - 2, key: `${base}#${i}`, draw: (ctx, W, H) => drawCaption(ctx, W, H, text, st, safe, i) });
   };
-  if (style.title.on) add("hook", clip.hook, 0, Math.min(style.title.sec, clip.end - clip.start), style.title.style);
+  const len = clipLength(clip);
+  if (style.title.on) add("hook", clip.hook, 0, Math.min(style.title.sec, len), style.title.style);
   if (style.subtitle.on) for (const c of clipCaptions(cues, clip, style.subtitle.words)) add(c.id, c.text, c.start, c.end, style.subtitle.style);
+  if (style.mark?.on) add("mark", style.mark.text, 0, len, { ...style.mark.style, karaoke: false });
   return out;
 }
 
-/** The source picture in a 9:16 frame (W×H), the way the engine cuts it: full, blurred backdrop, or whole. */
+/** The source picture in a 9:16 frame (W×H), the way the render cuts it (lib/clipping/render.ts): black or a blurred backdrop, the picture on top. */
 export function drawPicture(ctx: CanvasRenderingContext2D, src: CanvasImageSource, vw: number, vh: number, W: number, H: number, style: ClipStyle) {
   const w = vw || 16, h = vh || 9;
-  const fill = Math.max(W / w, H / h);
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, W, H);
-  if (style.layout !== "crop") {
-    if (style.layout === "blur") {
-      ctx.save();
-      ctx.filter = "blur(14px) brightness(0.35)"; // dimmed, so text burned into the source does not read as a ghost copy
-      ctx.drawImage(src, (W - w * fill) / 2, (H - h * fill) / 2, w * fill, h * fill);
-      ctx.restore();
-    }
-    const fit = Math.min(W / w, H / h);
-    ctx.drawImage(src, (W - w * fit) / 2, (H - h * fit) / 2, w * fit, h * fit);
-    return;
+  if (style.layout === "blur") {
+    const fill = Math.max(W / w, H / h);
+    ctx.save();
+    ctx.filter = "blur(14px) brightness(0.35)"; // dimmed, so text burned into the source does not read as a ghost copy
+    ctx.drawImage(src, (W - w * fill) / 2, (H - h * fill) / 2, w * fill, h * fill);
+    ctx.restore();
   }
-  ctx.drawImage(src, ((W - w * fill) * style.focus) / 100, (H - h * fill) / 2, w * fill, h * fill); // focus: 0 = left, 100 = right
+  const b = pictureBox(w, h, W, H, style);
+  ctx.drawImage(src, b.x, b.y, b.w, b.h);
+}
+
+/** The style a clip is rendered in: its own (set in the clip editor) or the project's; the resolution is always the project's. */
+export function clipStyleFor(o: { style?: ClipStyle }, clip: { style?: ClipStyle | null }): ClipStyle {
+  const project = clipStyleOf(o);
+  return clip.style ? { ...clipStyleOf({ style: clip.style }), resolution: project.resolution } : project;
 }
 
 export const lookStyle = (list: { id: string; style: CaptionStyle }[], id: string): CaptionStyle => list.find((x) => x.id === id)?.style ?? list[0]?.style ?? DEFAULT_CAPTION_STYLE;
-export const applyLook = (t: ClipText, list: { id: string; style: CaptionStyle }[], id: string): ClipText => ({ on: true, look: id, style: lookStyle(list, id) });
+/** A look picked for a text: its font, colours and place; the animation chosen for the text stays. */
+export const applyLook = (t: ClipText, list: { id: string; style: CaptionStyle }[], id: string): ClipText => ({ on: true, look: id, style: { ...lookStyle(list, id), anim: t.style.anim, out: t.style.out } });

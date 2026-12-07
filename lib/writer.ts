@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 import { googleAccounts } from "@/lib/db/schema";
 import { getSettings } from "@/lib/settings";
 import { API_PRESETS, askApi, askCli, detectAgents, listApiModels } from "@/lib/writer-agents";
+import { CLAUDE_MODELS, cliModels, parseCliPick } from "@/lib/writer-models";
 
 // The "writer" (storyboard prompts, voice-over scripts, AI edits). Pengaturan → Penulis AI picks it: an AI agent on
 // this PC (Claude Code, Codex…), an OpenAI-compatible API (Z.AI, Anthropic, Ollama…), or "auto" = ChatGPT web when an
@@ -45,8 +46,8 @@ export async function askWriter(geminiSessionKey: string, prompt: string): Promi
 
 const apiName = (preset: string) => API_PRESETS.find((p) => p.id === preset)?.name.split(" · ")[0] ?? "API";
 
-/** A writer named for one job: "default" (whatever Pengaturan says), "api:<model>", "chatgpt", "gemini", "cli:<id>". */
-export const WRITER_PICK = /^(default|chatgpt|gemini|cli:[\w.-]{1,40}|api:[\w.:@/+-]{1,80})$/;
+/** A writer named for one job: "default" (whatever Pengaturan says), "api:<model>", "chatgpt", "gemini", "cli:<id>" or "cli:<id>@<model>". */
+export const WRITER_PICK = /^(default|chatgpt|gemini|cli:[\w.-]{1,40}(@[\w.:-]{1,60})?|api:[\w.:@/+-]{1,80})$/;
 
 /** The writers this PC can use right now, for a job's model picker: the API with the models its provider offers now. */
 export async function writerChoices(fresh = false) {
@@ -62,7 +63,7 @@ export async function writerChoices(fresh = false) {
     api: api ? { name: apiName(api.preset), model: api.model, models: await listApiModels(api, fresh) } : null,
     chatgpt: !!chatgpt?.profileKey,
     gemini: !!gemini,
-    clis: agents.clis.map(({ id, name }) => ({ id, name })),
+    clis: agents.clis.map(({ id, name }) => ({ id, name, models: cliModels(id).map((m) => ({ id: m.id, label: m.label })) })),
   };
 }
 export type WriterChoices = Awaited<ReturnType<typeof writerChoices>>;
@@ -73,7 +74,7 @@ export async function assertWriter(pick: string) {
   const c = await writerChoices();
   if (pick === "chatgpt" && !c.chatgpt) throw new Error("ChatGPT belum terhubung. Hubungkan di Pengaturan → Penulis AI, atau pilih model lain.");
   if (pick === "gemini" && !c.gemini) throw new Error("Belum ada akun Google aktif untuk Gemini. Tambahkan di Pengaturan, atau pilih model lain.");
-  if (pick.startsWith("cli:") && !c.clis.some((x) => `cli:${x.id}` === pick)) throw new Error("Agen AI ini tidak lagi terpasang di PC ini. Pilih model lain.");
+  if (pick.startsWith("cli:") && !c.clis.some((x) => x.id === parseCliPick(pick).id)) throw new Error("Agen AI ini tidak lagi terpasang di PC ini. Pilih model lain.");
   if (pick.startsWith("api:") && !c.api) throw new Error("API AI belum diatur atau kuncinya kosong. Lengkapi di Pengaturan → Penulis AI, atau pilih model lain.");
 }
 
@@ -91,9 +92,10 @@ export async function askWriterAs(pick: string, prompt: string): Promise<WriterA
     return { text: await askGemini(g!.sessionKey, prompt), by: "Gemini" };
   }
   if (pick.startsWith("cli:")) {
-    const agent = (await detectAgents()).clis.find((a) => `cli:${a.id}` === pick);
-    const model = getSettings().writer?.cli?.id === agent!.id ? getSettings().writer?.cli?.model : undefined;
-    return { text: await askCli(agent!, prompt, model), by: agent!.name };
+    const want = parseCliPick(pick);
+    const agent = (await detectAgents()).clis.find((a) => a.id === want.id);
+    const model = want.model ?? (getSettings().writer?.cli?.id === agent!.id ? getSettings().writer?.cli?.model : undefined);
+    return { text: await askCli(agent!, prompt, model), by: `${agent!.name}${model ? ` · ${model}` : ""}` };
   }
   const cfg = getSettings().writer?.api;
   const model = pick.slice(4);
@@ -107,7 +109,11 @@ export async function askWriterAs(pick: string, prompt: string): Promise<WriterA
 /** Who writes now (labels in the UI). */
 export function writerName() {
   const { writer: w, chatgpt } = getSettings();
-  if (w?.mode === "cli" && w.cli) return w.cli.id === "claude" ? "Claude Code" : w.cli.id === "codex" ? "Codex" : w.cli.id;
+  if (w?.mode === "cli" && w.cli) {
+    const name = w.cli.id === "claude" ? "Claude Code" : w.cli.id === "codex" ? "Codex" : w.cli.id;
+    const model = CLAUDE_MODELS.find((m) => m.id === w.cli!.model)?.label ?? w.cli.model;
+    return model ? `${name} · ${model}` : name;
+  }
   if (w?.mode === "api" && w.api) return `${apiName(w.api.preset)}${w.api.model ? ` · ${w.api.model}` : ""}`;
   if (w?.mode === "gemini") return "Gemini";
   return chatgpt?.profileKey ? "ChatGPT" : "Gemini";
