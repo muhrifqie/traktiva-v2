@@ -29,7 +29,7 @@ const WHISPER_MODEL = "small";
 const exeName = process.platform === "win32" ? "autoclip.exe" : "autoclip";
 
 /** Where the app keeps the engine it downloaded for this device. */
-const bundledExe = () => path.join(clipDataDir(), "runtime", process.platform === "win32" ? "Scripts" : "bin", exeName);
+const bundledExe = () => path.join(/* turbopackIgnore: true */ clipDataDir(), "runtime", process.platform === "win32" ? "Scripts" : "bin", exeName);
 
 function locate(): string | null {
   // AUTOCLIP_CLI is a development hook (an AutoClip installed somewhere else); users never set it
@@ -61,7 +61,7 @@ export async function clipEngine(): Promise<ClipEngine> {
 }
 
 /** AutoClip's own folder (its database, the source it downloads, the Whisper model). */
-export const clipDataDir = () => path.join(DATA_DIR, "autoclip");
+export const clipDataDir = () => path.join(/* turbopackIgnore: true */ DATA_DIR, "autoclip");
 
 /** The engine's own Python (it carries yt-dlp), when the engine sits where the app put it. */
 export async function enginePython(): Promise<string | null> {
@@ -73,7 +73,7 @@ export async function enginePython(): Promise<string | null> {
 
 /** The first run leaves AutoClip's model settings alone except for the Whisper model. */
 async function seedSettings() {
-  const file = path.join(clipDataDir(), "ai-model-settings.json");
+  const file = path.join(/* turbopackIgnore: true */ clipDataDir(), "ai-model-settings.json");
   if (fs.existsSync(file)) return;
   await fsPromises.mkdir(clipDataDir(), { recursive: true });
   await fsPromises.writeFile(file, JSON.stringify({ transcription: { provider: "whisper_local", model: WHISPER_MODEL } }));

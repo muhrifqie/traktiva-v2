@@ -74,7 +74,7 @@ export const NEW_DAYS = 3;
 export function serverTemplates(): { at: number | null; list: ServerTemplate[] } {
   let raw: { at?: number; templates?: unknown[] };
   try {
-    raw = JSON.parse(fs.readFileSync(path.join(DATA_DIR, "templates.json"), "utf8"));
+    raw = JSON.parse(fs.readFileSync(path.join(/* turbopackIgnore: true */ DATA_DIR, "templates.json"), "utf8"));
   } catch {
     return { at: null, list: [] };
   }

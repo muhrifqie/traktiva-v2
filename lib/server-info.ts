@@ -22,7 +22,7 @@ export type ServerInfo = {
 
 export function serverInfo(): ServerInfo | null {
   try {
-    return JSON.parse(fs.readFileSync(path.join(DATA_DIR, "server-info.json"), "utf8")) as ServerInfo;
+    return JSON.parse(fs.readFileSync(path.join(/* turbopackIgnore: true */ DATA_DIR, "server-info.json"), "utf8")) as ServerInfo;
   } catch {
     return null;
   }

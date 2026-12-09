@@ -6,11 +6,19 @@ const path = require("node:path");
 
 const license = require("./license");
 const updater = require("./updater");
+const background = require("./background");
 
 const ICON = path.join(__dirname, "..", "resources", "icon.png");
 const SCREENS = path.join(__dirname, "screens");
 let server;
 let mainWin = null;
+
+// one Traktiva at a time: opening it again (Start menu, desktop) while it runs in the tray brings its window back
+const primary = app.requestSingleInstanceLock();
+if (!primary) app.quit();
+else app.on("second-instance", () => background.show(() => mainWin));
+// started with Windows: stays in the tray (the license screen still shows when a key is needed)
+const hidden = background.startedHidden();
 
 
 function freePort() {
@@ -50,7 +58,7 @@ async function startServer() {
 
 // ---------------------------------------------------------------- splash & login (native screens, local files)
 
-function screenWindow(file, { width, height }) {
+function screenWindow(file, { width, height, silent = false }) {
   const win = new BrowserWindow({
     width,
     height,
@@ -66,7 +74,7 @@ function screenWindow(file, { width, height }) {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault()); // these screens never leave their file
-  win.once("ready-to-show", () => win.show());
+  if (!silent) win.once("ready-to-show", () => win.show());
   win.loadFile(path.join(SCREENS, file));
   return win;
 }
@@ -105,7 +113,7 @@ async function ensureLicensed(status, splash) {
   const login = async (reason) => {
     splash.hide();
     await askLicense(reason);
-    splash.show();
+    if (!hidden) splash.show();
   };
   if (!license.configured()) return login({ error: "not_configured", message: "Server lisensi belum dikonfigurasi di versi aplikasi ini. Hubungi penjual.", needKey: false });
   status("Memeriksa lisensi…");
@@ -139,11 +147,12 @@ app.whenReady().then(() => {
 });
 
 async function createWindow() {
-  const splash = screenWindow("splash.html", { width: 460, height: 300 });
+  const splash = screenWindow("splash.html", { width: 460, height: 300, silent: hidden });
   const status = (text) => ready(splash).then(() => !splash.isDestroyed() && splash.webContents.send("screen:status", { text, version: app.getVersion() }));
   status("Menyiapkan…");
   // the local server starts while the license is checked
   const urlPromise = startServer();
+  background.setup({ icon: ICON, getWin: () => mainWin, serverUrl: urlPromise });
   await ensureLicensed(status, splash);
   status("Membuka Traktiva…");
   const url = await urlPromise;
@@ -168,9 +177,10 @@ async function createWindow() {
     return { action: "deny" };
   });
   win.once("ready-to-show", () => {
-    win.show();
+    if (!hidden) win.show();
     if (!splash.isDestroyed()) splash.destroy();
   });
+  background.hideOnClose(win);
   setupZoom(win);
   setupWindowControls(win);
   await waitFor(url);
@@ -284,11 +294,14 @@ function setupWindowControls(win) {
   });
 }
 
-app.whenReady().then(createWindow).catch((e) => {
+app.whenReady().then(() => (primary ? createWindow() : undefined)).catch((e) => {
   console.error(e);
   app.quit();
 });
-app.on("window-all-closed", () => app.quit());
+// the main window only hides (background.js); every window closing means the app is really quitting
+app.on("window-all-closed", () => {
+  if (background.isQuitting()) app.quit();
+});
 app.on("before-quit", () => {
   updater.installOnQuit(); // a downloaded update is installed quietly as the app closes
   server?.kill();
