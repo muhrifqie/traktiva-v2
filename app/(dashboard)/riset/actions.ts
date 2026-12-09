@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { savedProducts, videoProjects } from "@/lib/db/schema";
+import { pruneUnsaved, UNSAVED } from "@/lib/unsaved";
 import { createProjectFolder, saveResult } from "@/lib/media";
 import { defaultOptions, presetById } from "@/lib/presets";
 
@@ -14,7 +15,7 @@ import { defaultOptions, presetById } from "@/lib/presets";
 const SaveInput = z.object({
   productId: z.string().regex(/^\d{10,22}$/),
   country: z.string().length(2).default("ID"),
-  source: z.enum(["tiktok", "kalodata", "manual"]),
+  source: z.enum(["tiktok", "kalodata", "shopee", "manual"]),
   title: z.string().min(1).max(500),
   image: z.string().url().max(1000).nullish(),
   price: z.string().max(80).nullish(),
@@ -22,7 +23,7 @@ const SaveInput = z.object({
   metrics: z.record(z.string(), z.union([z.string(), z.number(), z.null()])).default({}),
 });
 
-const refresh = () => revalidatePath("/riset");
+const refresh = () => revalidatePath("/riset", "layout");
 
 /** Bookmark a product (or refresh its numbers if it's already saved). */
 export async function saveProduct(input: z.input<typeof SaveInput>) {
@@ -55,9 +56,10 @@ export async function createProjectFromSaved(id: number, presetId: string) {
   if (!preset?.available) throw new Error("Konsep ini belum tersedia.");
   const name = p.title.length > 120 ? `${p.title.slice(0, 117)}...` : p.title;
   const product = { name, details: p.shopName ? `dari ${p.shopName}` : "", price: p.price ?? "", photos: [] as string[] };
+  await pruneUnsaved();
   const [{ id: projectId }] = await db
     .insert(videoProjects)
-    .values({ presetId, title: "", step: 2, product, options: defaultOptions(preset), scenes: [], folder: "" })
+    .values({ presetId, title: "", step: 2, product, options: { ...defaultOptions(preset), [UNSAVED]: "1" }, scenes: [], folder: "" })
     .returning({ id: videoProjects.id });
   const folder = await createProjectFolder(projectId, preset.id);
   if (p.image) {

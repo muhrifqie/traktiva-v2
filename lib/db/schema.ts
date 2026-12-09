@@ -1,8 +1,9 @@
+import type { ClipEdit, ClipOptions, ClipStyle } from "@/lib/clipping/shared";
 import type { ProjectEdit } from "@/lib/edit";
 import { sql } from "drizzle-orm";
-import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
-export const PLATFORMS = ["tiktok", "instagram", "facebook", "youtube", "pinterest", "shopee"] as const;
+export const PLATFORMS = ["tiktok", "instagram", "facebook", "youtube", "shopee"] as const;
 
 export const accounts = sqliteTable(
   "accounts",
@@ -67,11 +68,11 @@ export const accountPosts = sqliteTable(
 );
 
 
-// Google accounts logged in through Camoufox; their Flow session is registered in flow2api for API generation.
+// Google accounts logged in through Chrome; their Flow session is registered in flow2api for API generation.
 export const googleAccounts = sqliteTable("google_accounts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   email: text("email").notNull().unique(),
-  sessionKey: text("session_key").notNull(), // Camoufox profile (cfx_...) holding the Google login
+  sessionKey: text("session_key").notNull(), // Chrome profile (cfx_...) holding the Google login
   flowTokenId: integer("flow_token_id"), // token id inside flow2api
   credits: integer("credits"),
   status: text("status", { enum: ["active", "need_login", "error"] }).notNull().default("active"),
@@ -122,8 +123,9 @@ export type ProjectScene = {
   queuedAt?: number | null; // ms epoch
   startedAt?: number | null;
   finishedAt?: number | null;
+  check?: { ok: boolean; note: string } | null; // Gemini QC: does the generated image match the product photos?
 };
-export type ProjectProduct = { name: string; details: string; price: string; photos: string[] };
+export type ProjectProduct = { name: string; details: string; price: string; photos: string[]; look?: string | null }; // look: what the product looks like, read from the photos by Gemini
 
 export const videoProjects = sqliteTable("video_projects", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -141,6 +143,7 @@ export const videoProjects = sqliteTable("video_projects", {
   finalPath: text("final_path"),
   caption: text("caption"),
   edit: text("edit", { mode: "json" }).$type<ProjectEdit>(), // timeline editor state (captions, voice, music)
+  archived: integer("archived", { mode: "boolean" }).notNull().default(false), // hidden from the project list (tab "Arsip")
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
 });
@@ -167,9 +170,29 @@ export const showcaseProducts = sqliteTable(
     labels: text("labels", { mode: "json" }).$type<string[]>().notNull(),
     position: integer("position").notNull().default(0), // order in the showcase
     syncedAt: integer("synced_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+    // full product page (photos, description, variants, sold, rating), read when the product is opened; AI material
+    detail: text("detail", { mode: "json" }).$type<ProductDetail>(),
+    detailAt: integer("detail_at", { mode: "timestamp" }),
   },
   (t) => [uniqueIndex("showcase_products_account_product").on(t.accountId, t.productId)],
 );
+
+export type ProductDetail = {
+  title: string;
+  images: string[]; // MEDIA_DIR-relative cached photos (max 8)
+  description: string; // seller's description, plain text
+  price: string; // e.g. "Rp23.713" (lowest variant)
+  originalPrice: string | null;
+  discount: string | null;
+  sold: number | null;
+  rating: number | null;
+  reviews: number | null;
+  shop: { name: string; rating: number | null; products: number | null } | null;
+  variants: { name: string; values: string[] }[];
+  stock: number | null; // sum over variants
+  shipping: string | null; // e.g. "Gratis ongkir · Next-day delivery"
+  category: string | null;
+};
 
 export type ShowcaseProductRow = typeof showcaseProducts.$inferSelect;
 
@@ -215,7 +238,7 @@ export const savedProducts = sqliteTable(
     id: integer("id").primaryKey({ autoIncrement: true }),
     productId: text("product_id").notNull(), // TikTok Shop product id
     country: text("country").notNull().default("ID"),
-    source: text("source", { enum: ["tiktok", "kalodata", "manual"] }).notNull(),
+    source: text("source", { enum: ["tiktok", "kalodata", "shopee", "manual"] }).notNull(),
     title: text("title").notNull(),
     image: text("image"), // remote cover URL (Kalodata/TikTok CDN)
     price: text("price"),
@@ -228,3 +251,93 @@ export const savedProducts = sqliteTable(
 );
 
 export type SavedProduct = typeof savedProducts.$inferSelect;
+
+// Scheduled TikTok uploads (Jadwal Upload). The runner (lib/uploads.ts) posts due jobs one at a time through
+// TikTok Studio web in the account's own Chrome profile. hook/label feed the "what works" stats (lib/insights.ts).
+export const uploadJobs = sqliteTable("upload_jobs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  accountId: integer("account_id").notNull().references(() => accounts.id, { onDelete: "cascade" }),
+  projectId: integer("project_id").references(() => videoProjects.id, { onDelete: "set null" }),
+  video: text("video").notNull(), // MEDIA_DIR-relative mp4 (final.mp4 or final-A.mp4 …)
+  label: text("label"), // e.g. "Varian A"
+  caption: text("caption").notNull().default(""),
+  productId: text("product_id"), // TikTok Shop product to link (keranjang); null = no product link
+  productTitle: text("product_title"),
+  hook: text("hook"), // opening line of the video (for the performance stats)
+  music: integer("music", { mode: "boolean" }).notNull().default(false), // add a random trending "JJ" sound in TikTok's editor
+  musicVolume: integer("music_volume").notNull().default(0), // dB of that sound in TikTok's editor (-60…20)
+  scheduledAt: integer("scheduled_at", { mode: "timestamp" }).notNull(),
+  status: text("status", { enum: ["queued", "uploading", "done", "failed", "cancelled"] }).notNull().default("queued"),
+  progress: text("progress"),
+  error: text("error"),
+  attempts: integer("attempts").notNull().default(0),
+  postedAt: integer("posted_at", { mode: "timestamp" }),
+  postId: text("post_id"), // TikTok video id once matched from the profile sync
+  // YouTube jobs: the video title, and tags/visibility/audience/AI label (TikTok jobs leave both empty)
+  videoTitle: text("video_title"),
+  meta: text("meta", { mode: "json" }).$type<{ tags?: string[]; visibility?: "public" | "unlisted" | "private"; madeForKids?: boolean; aiContent?: boolean }>(),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+});
+
+export type UploadJob = typeof uploadJobs.$inferSelect;
+
+// Kalender Upload drafts: a video planned for an account at a day and hour, not queued yet. "Masukkan ke antrean"
+// turns them into upload jobs. The calendar saves the whole list (app/(dashboard)/jadwal/actions.ts saveDrafts).
+export const planDrafts = sqliteTable("plan_drafts", {
+  id: text("id").primaryKey(),
+  accountId: integer("account_id").notNull().references(() => accounts.id, { onDelete: "cascade" }),
+  video: text("video").notNull(), // MEDIA_DIR-relative mp4
+  title: text("title").notNull().default(""),
+  day: text("day").notNull(), // YYYY-MM-DD (WIB)
+  time: text("time").notNull(), // HH:MM (WIB)
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+});
+
+// Clipping: a long video (a file on this PC or a YouTube link) cut into short clips. The project keeps the source and
+// the options; each clip is one candidate until it is rendered (video + cover inside the project folder).
+export const clipProjects = sqliteTable("clip_projects", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  title: text("title").notNull(),
+  source: text("source").notNull(), // MEDIA_DIR-relative file, or the https URL the engine has to download
+  folder: text("folder").notNull(), // MEDIA_DIR-relative: source copy, transcript, renders
+  duration: real("duration"), // seconds of the source (null until it is known)
+  options: text("options", { mode: "json" }).$type<ClipOptions>().notNull(),
+  status: text("status", { enum: ["draft", "running", "done", "failed"] }).notNull().default("draft"),
+  stage: text("stage", { enum: ["transkrip", "koreksi", "pilih", "broll", "render"] }), // what is running now (null when idle)
+  progress: text("progress"), // a line about the running stage ("Mengunduh video · 8,1 MiB/s"), read by the status bar
+  stageDone: text("stage_done", { enum: ["transkrip", "koreksi", "pilih", "broll", "render"] }), // the last stage that ended by itself (a cancel clears it): with updated_at it tells the status bar a stage just finished
+  error: text("error"),
+  engineId: text("engine_id"), // AutoClip's own project id once the source was ingested
+  transcript: text("transcript"), // SRT of the source ("" until it is transcribed)
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+  updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+});
+
+export type ClipProject = typeof clipProjects.$inferSelect;
+
+export const clips = sqliteTable(
+  "clips",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    projectId: integer("project_id").notNull().references(() => clipProjects.id, { onDelete: "cascade" }),
+    start: real("start").notNull(), // seconds in the source
+    end: real("end").notNull(),
+    title: text("title").notNull().default(""),
+    hook: text("hook").notNull().default(""), // opening line; feeds the "what works" stats like a project's hook
+    coverTitle: text("cover_title").notNull().default(""),
+    caption: text("caption").notNull().default(""),
+    tags: text("tags", { mode: "json" }).$type<string[]>().notNull(),
+    origin: text("origin", { enum: ["manual", "ai"] }).notNull().default("manual"),
+    score: real("score"), // the planner's 0–10
+    selected: integer("selected", { mode: "boolean" }).notNull().default(true), // goes into the next render
+    status: text("status", { enum: ["planned", "done", "failed"] }).notNull().default("planned"),
+    video: text("video"), // MEDIA_DIR-relative render
+    cover: text("cover"),
+    error: text("error"),
+    style: text("style", { mode: "json" }).$type<ClipStyle>(), // this clip's own look (the clip editor); null = the project's style
+    edit: text("edit", { mode: "json" }).$type<ClipEdit>(), // what the clip is made of beyond its own span: more A-roll parts (J/L cuts), B-roll
+  },
+  (t) => [index("clips_project_idx").on(t.projectId)],
+);
+
+export type Clip = typeof clips.$inferSelect;

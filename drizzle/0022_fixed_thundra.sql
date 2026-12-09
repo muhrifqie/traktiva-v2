@@ -1,0 +1,1 @@
+ALTER TABLE `clip_projects` ADD `progress` text;

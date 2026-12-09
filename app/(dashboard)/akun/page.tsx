@@ -7,7 +7,7 @@ import { PLATFORM } from "@/lib/platforms";
 import { db } from "@/lib/db";
 import { accounts, PLATFORMS, type Account } from "@/lib/db/schema";
 import { AccountActions } from "./row-actions";
-import { ConnectTile, TikTokConnectButton } from "./tiktok-connect";
+import { AddAccountButton, ConnectTile } from "./tiktok-connect";
 
 export const dynamic = "force-dynamic";
 
@@ -54,7 +54,7 @@ function AccountCard({ a }: { a: Account }) {
         </div>
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold">{a.displayName || a.username}</p>
-          <p className="truncate text-xs text-muted-foreground">@{a.username}</p>
+          <p className="truncate text-xs text-muted-foreground">{a.username.includes("@") ? a.username : `@${a.username}`}</p>
         </div>
         <span className={`flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium ${s.cls}`}>
           <s.icon className="size-3" />
@@ -102,7 +102,7 @@ export default async function AkunPage({ searchParams }: PageProps<"/akun">) {
   return (
     <>
       <PageHeader slug="akun">
-        <TikTokConnectButton />
+        <AddAccountButton counts={Object.fromEntries(counts.map(({ p, n }) => [p, n]))} />
       </PageHeader>
 
       <div className="-mt-2 flex flex-wrap items-center gap-2">

@@ -5,8 +5,9 @@ import { useRouter } from "next/navigation";
 import { CloudDownload, Loader2, LogIn, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { confirmDialog } from "@/components/confirm-dialog";
-import { checkTikTokSession, deleteAccount, syncTikTokAccount } from "./actions";
-import { connectTikTok } from "./tiktok-connect";
+import { checkMetaSession, checkTikTokSession, checkYouTubeSession, deleteAccount, syncTikTokAccount } from "./actions";
+import { beginRun } from "./connect-progress";
+import { connectMeta, connectTikTok, connectYouTube } from "./tiktok-connect";
 
 type Props = { id: number; platform: string; username: string; hasSession: boolean; needsLogin: boolean };
 
@@ -18,6 +19,10 @@ export function AccountActions({ id, platform, username, hasSession, needsLogin 
   const router = useRouter();
   const [busy, setBusy] = useState<null | "check" | "login" | "sync" | "delete">(null);
   const isTikTok = platform === "tiktok";
+  const isYouTube = platform === "youtube";
+  const isMeta = platform === "instagram" || platform === "facebook";
+  const canLogin = isTikTok || isYouTube || isMeta;
+  const at = isTikTok ? `@${username}` : username;
 
   async function run(kind: NonNullable<typeof busy>, fn: () => Promise<void>) {
     setBusy(kind);
@@ -32,34 +37,43 @@ export function AccountActions({ id, platform, username, hasSession, needsLogin 
   }
 
   const relogin = () =>
+    // progress (login, then every scrape step) shows in the connect panel
     run("login", async () => {
-      const t = toast.loading(`Membuka login @${username}...`);
-      try {
-        const s = await connectTikTok(id, (msg) => toast.loading(msg, { id: t }));
-        toast.success(`Sesi @${s.username} diperbarui`, { id: t });
-      } catch (e) {
-        toast.dismiss(t);
-        throw e;
-      }
+      if (isMeta) await connectMeta(platform as "instagram" | "facebook", id);
+      else if (isYouTube) await connectYouTube(id);
+      else await connectTikTok(id);
     });
 
   const sync = () =>
     run("sync", async () => {
-      const t = toast.loading(`Mengambil data @${username} dari TikTok...`);
+      // live progress (videos taken so far) in the connect panel
+      const t = beginRun("tiktok", [["profile", "Profil & video"]], { title: "Sinkron data TikTok", doneTitle: "Sinkron selesai" });
+      t.who(`@${username}`);
+      const stop = t.watch(id, "profile", (p) => (p.stage === "Video" ? `${p.n ?? 0} video diambil` : p.stage === "Menyimpan" ? `Menyimpan ${p.n ?? 0} video...` : `${p.stage}...`));
       try {
         const r = await syncTikTokAccount(id);
-        toast.success(`${r.videos} video & statistik @${username} diperbarui`, { id: t });
+        t.step("profile", "done", `${r.videos} video tersimpan`);
+        t.finish(`${r.videos} video & statistik diperbarui.`);
       } catch (e) {
-        toast.dismiss(t);
-        throw e;
+        t.fail(e instanceof Error ? e.message : "Sinkron gagal");
+      } finally {
+        stop();
       }
     });
 
   const check = () =>
     run("check", async () => {
-      const r = await checkTikTokSession(id);
-      if (r.valid) toast.success(`Sesi @${username} masih aktif`);
-      else toast.warning(`Sesi @${username} habis, perlu login ulang`);
+      if (isMeta) {
+        const r = await checkMetaSession(id);
+        if (r.valid) toast.success(`Sesi ${at} masih aktif`);
+        else if (r.checkpoint) toast.warning(`${at} diminta verifikasi keamanan. Klik Login lalu selesaikan di jendela yang terbuka.`);
+        else if (r.other) toast.warning(`Profil browser ${at} sekarang login sebagai akun lain. Login ulang akun ini.`);
+        else toast.warning(`Sesi ${at} habis, perlu login ulang`);
+        return;
+      }
+      const r = await (isYouTube ? checkYouTubeSession : checkTikTokSession)(id);
+      if (r.valid) toast.success(`Sesi ${at} masih aktif`);
+      else toast.warning(`Sesi ${at} habis, perlu login ulang`);
     });
 
   const remove = () =>
@@ -73,18 +87,18 @@ export function AccountActions({ id, platform, username, hasSession, needsLogin 
 
   return (
     <div className="flex items-center gap-1.5">
-      {isTikTok && (needsLogin || !hasSession) && (
+      {canLogin && (needsLogin || !hasSession) && (
         <button type="button" onClick={relogin} disabled={!!busy} className={`${base} flex-1 bg-primary text-primary-foreground hover:bg-primary/90`}>
           {busy === "login" ? spin : <LogIn className="size-3.5" />}
           Login
         </button>
       )}
-      {isTikTok && hasSession && !needsLogin && (
+      {canLogin && hasSession && !needsLogin && (
         <>
-          <button type="button" onClick={sync} disabled={!!busy} className={`${outline} flex-1`}>
+          {isTikTok && <button type="button" onClick={sync} disabled={!!busy} className={`${outline} flex-1`}>
             {busy === "sync" ? spin : <CloudDownload className="size-3.5" />}
             Sinkron
-          </button>
+          </button>}
           <button type="button" onClick={check} disabled={!!busy} className={`${outline} flex-1`}>
             {busy === "check" ? spin : <RefreshCw className="size-3.5" />}
             Cek sesi
