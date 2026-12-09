@@ -30,9 +30,11 @@ export function initSecrets() {
 // ---------------------------------------------------------------- database
 
 export const db = new DatabaseSync(path.join(DATA_DIR, "license.db"));
+// busy_timeout first: after a reboot pm2 starts server.mjs and internal-api.mjs together, and the WAL switch
+// below fails at once with "database is locked" without it (the process then stays up without listening → 502)
+db.exec("PRAGMA busy_timeout = 5000");
 db.exec(`
   PRAGMA journal_mode = WAL;
-  PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS licenses (
     id INTEGER PRIMARY KEY,
     key_hash TEXT NOT NULL UNIQUE,
